@@ -1,0 +1,19 @@
+name = "CoupledSimulations"
+uuid = "1f34cbf8-3766-4033-9c87-54120f2c41a1"
+authors = ["marinlauber <marinlauber@gmail.com>"]
+version = "0.1.0"
+
+[deps]
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
+Reexport = "189a3867-3050-52da-a836-e630ba90ab69"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+WaterLily = "ed894a53-35f9-47f1-b17f-85db9237eebd"
+
+[compat]
+KernelAbstractions = "0.9.34"
+LinearAlgebra = "1.11.0"
+Logging = "1.11.0"
+Reexport = "1.2.2"
+StaticArrays = "1.9.13"
