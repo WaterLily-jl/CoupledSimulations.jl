@@ -8,7 +8,7 @@ using Reexport
 @reexport using WaterLily
 
 include("utils.jl")
-export res, concatenate!,revert! #,forces!
+export res,concatenate!,revert! #,forces!
 
 include("QRFactorization.jl")
 export QRFactorization,apply_QR!
@@ -63,7 +63,7 @@ mutable struct CoupledSimulation <: AbstractSimulation
         # storage arrays for iterations, mem is sorted
         uˢ, pˢ = zero(sim.flow.u), zero(sim.flow.p)
         # coupling variables
-        force = zeros((3,Nint))
+        force = zeros((ndims(sim.flow.p),Nint))
         # storage for coupling variables,ontheCPU
         Ns = size(struc.u[1]); Nn = size(sim.body.curve.pnts)
         dˢ, vˢ, aˢ = zeros(Ns) |> Array, zeros(Ns) |> Array, zeros(Ns) |> Array
@@ -143,8 +143,8 @@ function revert!(sim::CoupledSimulation)
     # sim.body.dotS.pnts .= sim.ẋˢ
     body = sim.body # pointer to the body
     N = size(body.curve.pnts,2) # number of control points
-    curve = NurbsCurve(SMatrix{3,N}(sim.xˢ),body.curve.knots,body.curve.wgts)
-    dotS = NurbsCurve(SMatrix{3,N}(sim.ẋˢ),body.curve.knots,body.curve.wgts)
+    curve = NurbsCurve(SMatrix{ndims(sim.flow.p),N}(sim.xˢ),body.curve.knots,body.curve.wgts)
+    dotS = NurbsCurve(SMatrix{ndims(sim.flow.p),N}(sim.ẋˢ),body.curve.knots,body.curve.wgts)
     sim.body = ParametricBody(curve,dotS,NurbsLocator(curve),body.map,body.scale,body.half_thk,body.boundary)
 end
 export CoupledSimulation,store!,revert!,sim_step!

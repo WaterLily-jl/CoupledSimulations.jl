@@ -1,5 +1,5 @@
 """
-    QuasiNewton 
+    QuasiNewton
 """
 struct IQNCoupling{T,Vf<:AbstractArray{T},Mf<:AbstractArray{T}} <: AbstractCoupling
     ω :: T                 # intial relaxation
