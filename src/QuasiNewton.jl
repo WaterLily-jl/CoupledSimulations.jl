@@ -14,7 +14,7 @@ struct IQNCoupling{T,Vf<:AbstractArray{T},Mf<:AbstractArray{T}} <: AbstractCoupl
     subs :: Tuple          # sub residual indices
     svec :: Tuple
     iter :: Dict{Symbol,Int64}      # iteration counter #### origin: Int16
-    function IQNCoupling(z::AbstractVector{T};relax=0.5,maxCol::Integer=100,
+    function IQNCoupling(z::AbstractVector{T};relax=0.5f0,maxCol::Integer=100,
                          Preconditionner=ResidualSum,subs=(),svec=(),mem=Array) where T
         N = length(z); M = min(N÷3,maxCol) ###
         x,r =         zeros(T,N) |> mem,     zeros(T,N) |> mem
@@ -24,7 +24,7 @@ struct IQNCoupling{T,Vf<:AbstractArray{T},Mf<:AbstractArray{T}} <: AbstractCoupl
     end
 end
 function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
-                     relax::T=0.5,maxCol::Integer=100,mem=Array) where T
+                     relax::T=0.5f0,maxCol::Integer=100,mem=Array) where T
     n₁,m₁=size(primary); n₂,m₂=size(secondary); N = m₁*n₁+m₂*n₂; M = min(N÷3,maxCol) ### n=directions; m1=number of control point; m2=number of gauss point
     x⁰ = zeros(N)
     # subs = (1:m₁, m₁+1:n₁*m₁, n₁*m₁+1:n₁*m₁+m₂, n₁*m₁+m₂+1:N)

@@ -57,18 +57,19 @@ mutable struct CoupledSimulation <: AbstractSimulation
     # bˢ :: AbstractBody
     xˢ :: AbstractArray
     ẋˢ :: AbstractArray
-    function CoupledSimulation(args...; struc, QuasiNewton=true, mem=Array, relax=0.1, maxCol=10, Nint=100, kwargs...)
+    function CoupledSimulation(args...; struc, QuasiNewton=true, mem=Array, relax=0.1f0, maxCol=10, Nint=100, kwargs...)
         # WaterLily simulation
         sim = Simulation(args...; mem, kwargs...)
         # storage arrays for iterations, mem is sorted
         uˢ, pˢ = zero(sim.flow.u), zero(sim.flow.p)
+        T = eltype(sim.flow.p)
         # coupling variables
-        force = zeros((ndims(sim.flow.p),Nint))
+        force = zeros(T,(ndims(sim.flow.p),Nint))
         # storage for coupling variables,ontheCPU
         Ns = size(struc.u[1]); Nn = size(sim.body.curve.pnts)
-        dˢ, vˢ, aˢ = zeros(Ns) |> Array, zeros(Ns) |> Array, zeros(Ns) |> Array
+        dˢ, vˢ, aˢ = zeros(T,Ns) |> Array, zeros(T,Ns) |> Array, zeros(T,Ns) |> Array
         # pnts,bˢ = zeros(Nn) |> Array, deepcopy(sim.body)
-        pnts,xˢ,ẋˢ = zeros(Nn) |> Array, zeros(Nn) |> Array, zeros(Nn) |> Array
+        pnts,xˢ,ẋˢ = zeros(T,Nn) |> Array, zeros(T,Nn) |> Array, zeros(T,Nn) |> Array
         cpl = QuasiNewton ? IQNCoupling(pnts,force;relax,maxCol) : Relaxation(pnts,force;relax)
         # new(sim,struc,cpl,force,pnts,uˢ,pˢ,dˢ,vˢ,aˢ,bˢ)
         new(sim,struc,cpl,force,pnts,uˢ,pˢ,dˢ,vˢ,aˢ,xˢ,ẋˢ)
@@ -78,34 +79,6 @@ end
 import WaterLily: sim_step!
 Base.getproperty(f::CoupledSimulation, s::Symbol) = s in propertynames(f) ? getfield(f, s) : getfield(f.sim, s)
 Base.setproperty!(f::CoupledSimulation, s::Symbol, v::AbstractBody) = f.sim.body = v
-
-"""
-    sim_time(sim::CoupledSimulation,t_end)
-
-Returns the time of a coupled simulation `sim` at the end of the simulation `t_end`.
-"""
-function sim_step!(sim::CoupledSimulation;remeasure=true,kwargs...)
-    # save state
-    store!(sim); iter=1
-    # Newton-steps
-    while true
-        # update structure
-        solve_step!(sim.struc,sim.forces,sim.flow.Δt[end]/sim.L)
-        # update body
-        sim.body = ParametricBodies.update!(sim.body,u⁰+L*sim.pnts,sim.flow.Δt[end])
-        # update the flow
-        sim_step!(sim;remeasure)
-        # compute new coupling variable
-        sim.forces .= force(sim.body,sim.flow); sim.pnts .= points(sim.struc)
-        # check convergence and accelerate
-        print("    iteration: ",iter)
-        converged = update!(sim.cpl,sim.pnts,sim.forces;kwargs...)
-        # revert!(xᵏ,sim.pnts,sim.forces,sim.cpl.subs)
-        (converged || iter+1 > maxStep) && break
-        # revert if not convergend
-        revert!(sim); iter+=1
-    end
-end
 
 """
     store!(sim::CoupledSimulation)
@@ -139,8 +112,6 @@ function revert!(sim::CoupledSimulation)
     sim.struc.u[2] .= sim.vˢ
     sim.struc.u[3] .= sim.aˢ
     # sim.body = sim.bˢ
-    # sim.body.curve.pnts .= sim.xˢ
-    # sim.body.dotS.pnts .= sim.ẋˢ
     body = sim.body # pointer to the body
     N = size(body.curve.pnts,2) # number of control points
     curve = NurbsCurve(SMatrix{ndims(sim.flow.p),N}(sim.xˢ),body.curve.knots,body.curve.wgts)
