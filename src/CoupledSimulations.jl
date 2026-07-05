@@ -37,6 +37,36 @@ function update!(cp::AbstractCoupling,primary,secondary;kwargs...)
 end
 
 """
+    body_pnts(body::AbstractBody)
+
+Interface points used to size the coupling variable. Falls back to an empty
+array for bodies with no such notion; specialised for `ParametricBody` below.
+"""
+body_pnts(::AbstractBody) = zeros(0,0)
+
+"""
+    store_body(body::AbstractBody)
+    revert_body(body::AbstractBody, stored)
+
+Checkpoint/restore a body's state for implicit coupling sub-iterations. `AbstractBody`s
+are immutable and replaced wholesale when they move, so the generic fallback just keeps
+a reference; `ParametricBody` is specialised to copy its (mutable) NURBS control points,
+which are updated in place by the structural solver.
+"""
+store_body(body::AbstractBody) = body
+revert_body(::AbstractBody, stored) = stored
+
+import ParametricBodies: NurbsCurve,NurbsLocator,ParametricBody
+body_pnts(body::ParametricBody) = body.curve.pnts
+store_body(body::ParametricBody) = (copy(body.curve.pnts),copy(body.dotS.pnts))
+function revert_body(body::ParametricBody, stored)
+    pts,dpts = stored
+    curve = NurbsCurve(pts,body.curve.knots,body.curve.wgts)
+    dotS = NurbsCurve(dpts,body.curve.knots,body.curve.wgts)
+    ParametricBody(curve,dotS,NurbsLocator(curve),body.map,body.scale,body.half_thk,body.boundary)
+end
+
+"""
     CoupledSimulation()
 
 A struct to hold the coupled simulation of a fluid-structure interaction problem.
@@ -54,9 +84,7 @@ mutable struct CoupledSimulation <: AbstractSimulation
     dˢ :: AbstractArray
     vˢ :: AbstractArray
     aˢ :: AbstractArray
-    # bˢ :: AbstractBody
-    xˢ :: AbstractArray
-    ẋˢ :: AbstractArray
+    bˢ # checkpointed body state; type depends on the `AbstractBody` subtype
     function CoupledSimulation(args...; struc, QuasiNewton=true, mem=Array, relax=0.1f0, maxCol=10, Nint=100, kwargs...)
         # WaterLily simulation
         sim = Simulation(args...; mem, kwargs...)
@@ -66,13 +94,11 @@ mutable struct CoupledSimulation <: AbstractSimulation
         # coupling variables
         force = zeros(T,(ndims(sim.flow.p),Nint))
         # storage for coupling variables,ontheCPU
-        Ns = size(struc.u[1]); Nn = size(sim.body.curve.pnts)
+        Ns = size(struc.u[1]); Nn = size(body_pnts(sim.body))
         dˢ, vˢ, aˢ = zeros(T,Ns) |> Array, zeros(T,Ns) |> Array, zeros(T,Ns) |> Array
-        # pnts,bˢ = zeros(Nn) |> Array, deepcopy(sim.body)
-        pnts,xˢ,ẋˢ = zeros(T,Nn) |> Array, zeros(T,Nn) |> Array, zeros(T,Nn) |> Array
+        pnts = zeros(T,Nn) |> Array
         cpl = QuasiNewton ? IQNCoupling(pnts,force;relax,maxCol) : Relaxation(pnts,force;relax)
-        # new(sim,struc,cpl,force,pnts,uˢ,pˢ,dˢ,vˢ,aˢ,bˢ)
-        new(sim,struc,cpl,force,pnts,uˢ,pˢ,dˢ,vˢ,aˢ,xˢ,ẋˢ)
+        new(sim,struc,cpl,force,pnts,uˢ,pˢ,dˢ,vˢ,aˢ,nothing)
     end
 end
 # overload properties
@@ -91,12 +117,9 @@ function store!(sim::CoupledSimulation)
     sim.dˢ .= sim.struc.u[1]
     sim.vˢ .= sim.struc.u[2]
     sim.aˢ .= sim.struc.u[3]
-    # sim.bˢ = deepcopy(sim.body)
-    sim.xˢ .= sim.body.curve.pnts
-    sim.ẋˢ .= sim.body.dotS.pnts
+    sim.bˢ = store_body(sim.body)
 end
 
-import ParametricBodies: NurbsCurve,NurbsLocator,ParametricBody
 """
     revert!(sim::CoupledSimulation)
 
@@ -111,12 +134,7 @@ function revert!(sim::CoupledSimulation)
     sim.struc.u[1] .= sim.dˢ
     sim.struc.u[2] .= sim.vˢ
     sim.struc.u[3] .= sim.aˢ
-    # sim.body = sim.bˢ
-    body = sim.body # pointer to the body
-    N = size(body.curve.pnts,2) # number of control points
-    curve = NurbsCurve(SMatrix{ndims(sim.flow.p),N}(sim.xˢ),body.curve.knots,body.curve.wgts)
-    dotS = NurbsCurve(SMatrix{ndims(sim.flow.p),N}(sim.ẋˢ),body.curve.knots,body.curve.wgts)
-    sim.body = ParametricBody(curve,dotS,NurbsLocator(curve),body.map,body.scale,body.half_thk,body.boundary)
+    sim.body = revert_body(sim.body,sim.bˢ)
 end
 export CoupledSimulation,store!,revert!,sim_step!
 

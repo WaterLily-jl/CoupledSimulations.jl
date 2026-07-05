@@ -8,12 +8,12 @@ Strcuture to hold the facorisation of the coupling matrices.
 """
 # @TODO make it immutable 
 struct QRFactorization{T}
-    Q :: Matrix{T}
-    R :: Matrix{T}
+    Q :: AbstractMatrix{T} # N×M, potentially GPU-resident (N can be large)
+    R :: Matrix{T}         # M×M dense triangular bookkeeping; kept on the CPU regardless of `f`
     dims :: Vector{Int16} # cols and rows that we actually use, store on the CPU
     function QRFactorization(V::AbstractMatrix{T}, cols, rows; f=Array) where T
         N,M = size(V)
-        Q, R = zeros((N,M)) |> f, zeros((M,M)) |> f
+        Q, R = zeros(T,(N,M)) |> f, zeros(T,(M,M))
         new{T}(Q, R, [cols, rows])
     end
 end
@@ -62,7 +62,7 @@ end
 Insert column `k` of `V` in the QR factorisation with a singularity limit `singularityLimit`.
 If the new column is not orthogonal to the previous ones, it is discarded.
 """
-function insertColumn!(QR::QRFactorization{T}, k::Int, vec::Vector{T}, singularityLimit::T) where T
+function insertColumn!(QR::QRFactorization{T}, k::Int, vec::AbstractVector{T}, singularityLimit::T) where T
     # copy to avoid overwriting
     v = copy(vec)
 
@@ -150,7 +150,7 @@ function orthogonalize(Q::AbstractMatrix{T}, v::AbstractVector{T}, r::AbstractVe
     rho0 = rho; rho1 = rho
 
     while !termination
-        u = zeros(T, length(v))
+        u = zero(v) # zero(v), not zeros(T,length(v)), so u stays on the same device as v (Q's columns)
         for j in 1:colNum
             Qc = Q[:, j]
             r_ij = dot(Qc, v)
@@ -215,15 +215,13 @@ function computeReflector(x::T, y::T) where T
     return sigma, gamma
 end
 
-function applyReflector!(sigma, gamma, k::Int, l::Int, p::Vector{T}, q::Vector{T}) where T
+function applyReflector!(sigma, gamma, k::Int, l::Int, p::AbstractVector{T}, q::AbstractVector{T}) where T
     nu = sigma / (one(T) + gamma)
-    for j in k:l-1
-        u = p[j]
-        v = q[j]
-        t = u * gamma + v * sigma
-        p[j] = t
-        q[j] = (t + u) * nu - v
-    end
+    rng = k:l-1
+    u,v = p[rng],q[rng] # copies, so the writes below don't clobber the values read here
+    t = @. u*gamma + v*sigma
+    q[rng] .= @. (t+u)*nu - v
+    p[rng] .= t
 end
 
 function backsub(A,b)

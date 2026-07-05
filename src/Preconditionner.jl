@@ -40,8 +40,10 @@ function update_P!(pr::ResidualSum,r,svec,reset::Val{false})
         pr.residualSum[s] .+= norm(r[s])/norm(r)
     end
     for s in svec
-        @debug "preconditioner scaling factor $(1.0/pr.residualSum[s][1])"
-        if pr.residualSum[s][1] ≠ 0.0
+        @debug "updating preconditioner scaling factor for range $s"
+        # residualSum[s] is uniform across the range (each entry gets the same increment above),
+        # so `any` avoids a GPU scalar read while being equivalent to checking a single entry
+        if any(!iszero,pr.residualSum[s])
             pr.w[s] .= 1.0./pr.residualSum[s]
             pr.iw[s] .= pr.residualSum[s]
         end

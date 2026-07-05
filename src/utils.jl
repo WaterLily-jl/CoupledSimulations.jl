@@ -3,10 +3,7 @@
     relative residual norm, bounded
 """
 function res(xᵏ::AbstractArray{T},xᵏ⁺¹::AbstractArray{T}) where T
-    s = zero(T); r = zero(T)
-    for I ∈ CartesianIndices(xᵏ)
-        s += (xᵏ⁺¹[I]-xᵏ[I])^2; r += xᵏ[I]^2
-    end
+    s = sum(abs2,xᵏ⁺¹.-xᵏ); r = sum(abs2,xᵏ)
     return sqrt(s)/sqrt(r+eps(T))
 end
 

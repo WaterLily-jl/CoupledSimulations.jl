@@ -73,15 +73,15 @@ function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, kwargs...) 
         @debug "updating QR factorization with ε=$ε and k=$k"
         apply_QR!(cp.QR, cp.V, cp.W, k, singularityLimit=ε)
         apply_P!(cp.V,cp.P.iw) # revert scaling
-        # solve least-square problem 
+        # solve least-square problem
         R = @view cp.QR.R[1:cp.QR.dims[1],1:cp.QR.dims[1]]
         Q = @view cp.QR.Q[:,1:cp.QR.dims[1]]
         apply_P!(rᵏ,cp.P.w) # apply preconditioer to the residuals
-        # compute coefficients
-        cᵏ = backsub(R,-Q'*rᵏ); cp.c[1:length(cᵏ)] .= cᵏ
+        # compute coefficients; R is CPU-resident (see QRFactorization.jl), so the small rhs is brought to the CPU too
+        cᵏ = backsub(R,-Vector(Q'*rᵏ)); copyto!(view(cp.c,1:length(cᵏ)),cᵏ)
         @debug "least-square coefficients: $cᵏ"
-        # update for next step
-        xᵏ .= cp.x .+ (@view cp.W[:,1:length(cᵏ)])*cᵏ .+ cp.r; cp.x .= xᵏ
+        # update for next step; use cp.c (device-matched to cp.W) rather than the CPU cᵏ directly
+        xᵏ .= cp.x .+ (@view cp.W[:,1:length(cᵏ)])*(@view cp.c[1:length(cᵏ)]) .+ cp.r; cp.x .= xᵏ
     end
     cp.iter[:k]+=1; cp.iter[:first]=0
     return false
@@ -89,32 +89,18 @@ end
 
 function update_VW!(cp,x,r)
     roll!(cp.V); roll!(cp.W)
-    for I ∈ CartesianIndices((1:size(cp.V,1)))
-        cp.V[I,1] = r[I] .- cp.r[I]
-        cp.W[I,1] = x[I] .- cp.x̃[I]
-    end
+    cp.V[:,1] .= r .- cp.r
+    cp.W[:,1] .= x .- cp.x̃
     min(cp.iter[:k],cp.QR.dims[1]+1)
 end
-function apply_P!(A::AbstractArray,p::AbstractVector)
-    for I ∈ CartesianIndices(A)
-        A[I] *= p[CartesianIndex(Base.front(I.I))]
-    end
-end
-function apply_P!(a::AbstractVector,p::AbstractVector)
-    for I ∈ CartesianIndices(a)
-        a[I] *= p[I]
-    end
-end
+# broadcasting a length-N vector against an N×M matrix scales each row, matching `apply_P!`'s old per-row scaling
+apply_P!(A::AbstractArray,p::AbstractVector) = (A .*= p)
 function popCol!(A::AbstractArray,k)
-    m,n = size(A)
-    for I ∈ CartesianIndices((1:m,k:n-1))
-        A[I] = A[I+CartesianIndex(0,1)] # roll the array
-    end
-    A[:,end].=0
+    n = size(A,2)
+    A[:,k:n-1] .= @view A[:,k+1:n] # shift columns k+1:n left by one
+    A[:,end] .= 0
 end
 function roll!(A::AbstractArray)
-    m,n = size(A)
-    for I ∈ CartesianIndices((1:m,n:-1:2))
-        A[I] = A[I-CartesianIndex(0,1)] # roll the array
-    end
+    n = size(A,2)
+    A[:,2:n] .= @view A[:,1:n-1] # shift columns 1:n-1 right by one
 end
