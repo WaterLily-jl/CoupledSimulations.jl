@@ -17,9 +17,9 @@ struct Relaxation{T,Vf<:AbstractArray{T}} <: AbstractCoupling
 end
 function Relaxation(primary::AbstractArray{T},secondary::AbstractArray{T};
                     relax::T=0.5,mem=Array,maxCol=nothing) where T
-    n₁,m₁=size(primary); n₂,m₂=size(secondary); N = m₁*n₁+m₂*n₂
-    subs = (1:m₁, m₁+1:2*m₁, 2*m₁+1:n₁*m₁, n₁*m₁+1:n₁*m₁+m₂, n₁*m₁+m₂+1:n₁*m₁+2*m₂, n₁*m₁+2*m₂+1:N) ###
-    x = zeros(N)
+    Na,Nb = length(primary),length(secondary)
+    subs = (1:Na, Na+1:Na+Nb)
+    x = zeros(T,Na+Nb)
     concatenate!(x,primary,secondary,subs)
     Relaxation(x;relax,subs,mem)
 end

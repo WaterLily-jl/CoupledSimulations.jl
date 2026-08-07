@@ -12,19 +12,21 @@ const ARRAYS = CUDA.functional() ? (Array,CUDA.CuArray) : (Array,)
     @test res([3.0,4.0],[3.0,4.0]) ≈ 0.0
     @test res([3.0,4.0],[4.0,4.0]) ≈ 0.2
 
-    # 2D: third component range in subs is empty
-    a,b = rand(2,3),rand(2,2)
-    subs = (1:3,4:6,7:6,7:8,9:10,11:10)
-    vec = zeros(10); a2,b2 = zero(a),zero(b)
-    concatenate!(vec,a,b,subs); revert!(vec,a2,b2,subs)
-    @test a2 ≈ a && b2 ≈ b
+    for mem in ARRAYS
+        # 2D
+        a,b = rand(2,3),rand(2,2)
+        subs = (1:6,7:10)
+        x,a2,b2 = mem(zeros(10)),mem(zero(a)),mem(zero(b))
+        concatenate!(x,mem(a),mem(b),subs); revert!(x,a2,b2,subs)
+        @test Array(a2) ≈ a && Array(b2) ≈ b
 
-    # 3D
-    a,b = rand(3,2),rand(3,2)
-    subs = (1:2,3:4,5:6,7:8,9:10,11:12)
-    vec = zeros(12); a2,b2 = zero(a),zero(b)
-    concatenate!(vec,a,b,subs); revert!(vec,a2,b2,subs)
-    @test a2 ≈ a && b2 ≈ b
+        # 3D
+        a,b = rand(3,2),rand(3,2)
+        subs = (1:6,7:12)
+        x,a2,b2 = mem(zeros(12)),mem(zero(a)),mem(zero(b))
+        concatenate!(x,mem(a),mem(b),subs); revert!(x,a2,b2,subs)
+        @test Array(a2) ≈ a && Array(b2) ≈ b
+    end
 end
 
 @testset "QRFactorization.jl" begin

@@ -11,27 +11,24 @@ struct IQNCoupling{T,Vf<:AbstractArray{T},Mf<:AbstractArray{T}} <: AbstractCoupl
     c :: AbstractArray{T}  # least-square coefficients
     P :: AbstractPreconditionner    # preconditionner
     QR :: QRFactorization  # QR factorization
-    subs :: Tuple          # sub residual indices
-    svec :: Tuple
+    subs :: Tuple          # (primary range, secondary range) into the flat coupling vector
     iter :: Dict{Symbol,Int64}      # iteration counter #### origin: Int16
     function IQNCoupling(z::AbstractVector{T};relax=0.5f0,maxCol::Integer=100,
-                         Preconditionner=ResidualSum,subs=(),svec=(),mem=Array) where T
+                         Preconditionner=ResidualSum,subs=(),mem=Array) where T
         N = length(z); M = min(N÷3,maxCol) ###
         x,r =         zeros(T,N) |> mem,     zeros(T,N) |> mem
         V, W, c = zeros(T,(N,M)) |> mem, zeros(T,(N,M)) |> mem, zeros(T,M) |> mem
         new{T,typeof(z),typeof(V)}(relax,z,x,r,V,W,c,Preconditionner(N;T=T,mem=mem),
-                                    QRFactorization(V,0,0;f=mem),subs,svec,Dict(:k=>0,:first=>1))
+                                    QRFactorization(V,0,0;f=mem),subs,Dict(:k=>0,:first=>1))
     end
 end
 function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
                      relax::T=0.5f0,maxCol::Integer=100,mem=Array) where T
-    n₁,m₁=size(primary); n₂,m₂=size(secondary); N = m₁*n₁+m₂*n₂; M = min(N÷3,maxCol) ### n=directions; m1=number of control point; m2=number of gauss point
-    x⁰ = zeros(N)
-    # subs = (1:m₁, m₁+1:n₁*m₁, n₁*m₁+1:n₁*m₁+m₂, n₁*m₁+m₂+1:N)
-    subs = (1:m₁, m₁+1:2*m₁, 2*m₁+1:n₁*m₁, n₁*m₁+1:n₁*m₁+m₂, n₁*m₁+m₂+1:n₁*m₁+2*m₂, n₁*m₁+2*m₂+1:N) ###
+    Na,Nb = length(primary),length(secondary)
+    subs = (1:Na, Na+1:Na+Nb)
+    x⁰ = zeros(T,Na+Nb)
     concatenate!(x⁰,primary,secondary,subs)
-    svec = (1:n₁*m₁,n₁*m₁+1:N)
-    IQNCoupling(x⁰;relax,maxCol,subs,svec,mem)
+    IQNCoupling(x⁰;relax,maxCol,subs,mem)
 end
 
 function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, kwargs...) where T # k=iteration steps
@@ -65,7 +62,7 @@ function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, kwargs...) 
         end
         cp.r .= rᵏ; cp.x̃ .= xᵏ # save old solver iter
         # residual sum preconditioner
-        update_P!(cp.P,rᵏ,cp.svec,Val(false))
+        update_P!(cp.P,rᵏ,cp.subs,Val(false))
         # apply precondiotnner
         apply_P!(cp.V,cp.P.w)
         # recompute QR decomposition and filter columns
