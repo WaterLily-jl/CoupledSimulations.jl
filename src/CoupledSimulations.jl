@@ -104,7 +104,7 @@ end
 # overload properties
 import WaterLily: sim_step!
 Base.getproperty(f::CoupledSimulation, s::Symbol) = s in propertynames(f) ? getfield(f, s) : getfield(f.sim, s)
-Base.setproperty!(f::CoupledSimulation, s::Symbol, v::AbstractBody) = f.sim.body = v
+Base.setproperty!(f::CoupledSimulation, s::Symbol, v) = s === :body ? (f.sim.body = v) : setfield!(f, s, v)
 
 """
     store!(sim::CoupledSimulation)

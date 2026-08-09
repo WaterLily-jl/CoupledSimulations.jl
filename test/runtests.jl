@@ -13,19 +13,21 @@ const ARRAYS = CUDA.functional() ? (Array,CUDA.CuArray) : (Array,)
     @test res([3.0,4.0],[4.0,4.0]) ≈ 0.2
 
     for mem in ARRAYS
+        # x lives on `mem`, a/b stay on the CPU: matches how CoupledSimulation calls these
+        # (pnts/forces are always CPU-resident, independent of the coupling scheme's `mem`)
         # 2D
         a,b = rand(2,3),rand(2,2)
         subs = (1:6,7:10)
-        x,a2,b2 = mem(zeros(10)),mem(zero(a)),mem(zero(b))
-        concatenate!(x,mem(a),mem(b),subs); revert!(x,a2,b2,subs)
-        @test Array(a2) ≈ a && Array(b2) ≈ b
+        x,a2,b2 = mem(zeros(10)),zero(a),zero(b)
+        concatenate!(x,a,b,subs); revert!(x,a2,b2,subs)
+        @test a2 ≈ a && b2 ≈ b
 
         # 3D
         a,b = rand(3,2),rand(3,2)
         subs = (1:6,7:12)
-        x,a2,b2 = mem(zeros(12)),mem(zero(a)),mem(zero(b))
-        concatenate!(x,mem(a),mem(b),subs); revert!(x,a2,b2,subs)
-        @test Array(a2) ≈ a && Array(b2) ≈ b
+        x,a2,b2 = mem(zeros(12)),zero(a),zero(b)
+        concatenate!(x,a,b,subs); revert!(x,a2,b2,subs)
+        @test a2 ≈ a && b2 ≈ b
     end
 end
 

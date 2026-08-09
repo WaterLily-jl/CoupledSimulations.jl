@@ -8,12 +8,15 @@ function res(xᵏ::AbstractArray{T},xᵏ⁺¹::AbstractArray{T}) where T
 end
 
 # utility function; subs = (primary range, secondary range) into the flat coupling vector x
+# a,b may live on a different device than x (e.g. CoupledSimulation keeps pnts/forces on the
+# CPU regardless of `mem`), so copyto! is used rather than broadcast, which requires same-device
+# operands
 function concatenate!(x, a, b, subs)
-    view(x,subs[1]) .= vec(a)
-    view(x,subs[2]) .= vec(b)
+    copyto!(view(x,subs[1]),vec(a))
+    copyto!(view(x,subs[2]),vec(b))
 end
 
 function revert!(x, a, b, subs)
-    a .= reshape(view(x,subs[1]),size(a))
-    b .= reshape(view(x,subs[2]),size(b))
+    copyto!(vec(a),view(x,subs[1]))
+    copyto!(vec(b),view(x,subs[2]))
 end

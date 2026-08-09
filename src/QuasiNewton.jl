@@ -42,7 +42,7 @@ function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, kwargs...) 
         # apply the residual sum preconditioner, without recalculating
         apply_P!(cp.V,cp.P.w)
         # QR decomposition and filter columns
-        apply_QR!(cp.QR, cp.V, cp.W, k, singularityLimit=0.0)
+        apply_QR!(cp.QR, cp.V, cp.W, k, singularityLimit=zero(T))
         apply_P!(cp.V,cp.P.iw) # revert scaling
         # reset the preconditionner
         cp.P.residualSum .= 0; cp.iter[:first]=1
@@ -66,7 +66,7 @@ function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, kwargs...) 
         # apply precondiotnner
         apply_P!(cp.V,cp.P.w)
         # recompute QR decomposition and filter columns
-        ε = Bool(cp.iter[:first]) ? T(0.0) : stol
+        ε = Bool(cp.iter[:first]) ? zero(T) : T(stol)
         @debug "updating QR factorization with ε=$ε and k=$k"
         apply_QR!(cp.QR, cp.V, cp.W, k, singularityLimit=ε)
         apply_P!(cp.V,cp.P.iw) # revert scaling
