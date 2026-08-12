@@ -66,6 +66,19 @@ function revert_body(body::ParametricBody, stored)
     ParametricBody(curve,dotS,NurbsLocator(curve),body.map,body.scale,body.half_thk,body.boundary)
 end
 
+import WaterLilyMeshBodies
+import WaterLilyMeshBodies: MeshBody
+# `MeshBody.update!` mutates `.mesh`/`.velocity` in place, unlike `ParametricBody`'s
+# wholesale-replaced NURBS control points, so the generic `AbstractBody` fallback
+# (reference-only) never actually snapshots anything: `store_body` would alias the
+# very arrays `update!` goes on to mutate. Copy them out explicitly instead.
+store_body(body::MeshBody) = (copy(body.mesh),copy(body.velocity))
+function revert_body(body::MeshBody, stored)
+    mesh,velocity = stored
+    body.velocity .= velocity
+    WaterLilyMeshBodies.update!(body,mesh,0) # restores mesh and rebuilds the BVH
+end
+
 """
     CoupledSimulation()
 

@@ -11,6 +11,7 @@ ParametricBodies = "06905c2e-4b4a-4765-8bb9-c6b6b2b99b1d"
 Reexport = "189a3867-3050-52da-a836-e630ba90ab69"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 WaterLily = "ed894a53-35f9-47f1-b17f-85db9237eebd"
+WaterLilyMeshBodies = "634e6054-d510-4276-b3a3-6481ab5b18dc"
 
 [compat]
 KernelAbstractions = "0.9.34"
@@ -19,3 +20,4 @@ Logging = "1.11.0"
 ParametricBodies = "0.3.1"
 Reexport = "1.2.2"
 StaticArrays = "1.9.13"
+WaterLilyMeshBodies = "0.1.3"
