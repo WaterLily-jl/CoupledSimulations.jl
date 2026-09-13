@@ -31,10 +31,10 @@ function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
     IQNCoupling(x⁰;relax,maxCol,subs,mem)
 end
 
-function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, kwargs...) where T # k=iteration steps
+function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, verbose=false, kwargs...) where T # k=iteration steps
     # compute the residuals
     rᵏ = xᵏ .- cp.x; r₂ = res(cp.x, xᵏ); converged = r₂<atol
-    println(" r₂: $r₂ converged: : $converged")
+    verbose && println(" r₂: $r₂ converged: : $converged")
     # check convergence, if converged add this to the QR
     if converged
        # update V and W matrix

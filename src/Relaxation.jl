@@ -23,13 +23,14 @@ function Relaxation(primary::AbstractArray{T},secondary::AbstractArray{T};
     concatenate!(x,primary,secondary,subs)
     Relaxation(x;relax,subs,mem)
 end
-function update!(cp::Relaxation{T}, xᵏ; atol=10eps(T), kwargs...) where T
+function update!(cp::Relaxation{T}, xᵏ; atol=10eps(T), verbose=false, kwargs...) where T
     # check convergence
     r₂ = res(cp.x, xᵏ); converged = r₂<atol
-    println(" r₂: $r₂ converged: : $converged")
+    verbose && println(" r₂: $r₂ converged: : $converged")
     converged && return true
     # store variable and residual
     cp.r .= xᵏ .- cp.x
     # relaxation updates
-    xᵏ .= cp.x .+ cp.ω.*cp.r; cp.x .= xᵏ;
+    xᵏ .= cp.x .+ cp.ω.*cp.r; cp.x .= xᵏ
+    return false # NOT the implicit `cp.x`: callers dispatch on a Bool, see `sim_step!`
 end
