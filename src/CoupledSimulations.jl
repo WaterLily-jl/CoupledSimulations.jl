@@ -8,7 +8,7 @@ using Reexport
 @reexport using WaterLily
 
 include("utils.jl")
-export res,concatenate!,revert! #,forces!
+export res,isconverged,concatenate!,revert! #,forces!
 
 include("QRFactorization.jl")
 export QRFactorization,apply_QR!
@@ -208,10 +208,14 @@ sitting at different times.
 secant window roll across steps. The default keeps it, which is how IQN-ILS builds up the
 added-mass Jacobian rather than rediscovering it from relaxation every step.
 
+`atol` is a tolerance on the *relative* interface residual; pass `ftol` as an absolute floor
+when the coupling variable passes through zero, or the loop sub-iterates against noise there.
+See [`isconverged`](@ref).
+
 Hitting `maxiter` warns rather than throws: one capped step is usually a transient, and the
 caller can see it in the returned count.
 """
-function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, maxiter=25,
+function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0, maxiter=25,
                    reuse=true, verbose=false)
     store!(sim)
     reuse || reset_window!(sim.cpl)
@@ -221,7 +225,7 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, maxite
         fluid!(sim, δt)
         # `update!` overwrites both arrays in place with the accelerated values; it is the
         # force half that the structure is then solved with on the next sub-iteration
-        update!(sim.cpl, sim.pnts, sim.forces; atol, verbose) && return iter
+        update!(sim.cpl, sim.pnts, sim.forces; atol, ftol, verbose) && return iter
         if iter == maxiter
             @warn "coupling hit the iteration cap" iter atol
             return iter

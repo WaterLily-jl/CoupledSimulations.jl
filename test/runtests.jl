@@ -12,6 +12,25 @@ const ARRAYS = CUDA.functional() ? (Array,CUDA.CuArray) : (Array,)
     @test res([3.0,4.0],[3.0,4.0]) ≈ 0.0
     @test res([3.0,4.0],[4.0,4.0]) ≈ 0.2
 
+    # `isconverged` with no floor must be exactly the relative test it replaces
+    for _ in 1:20
+        a,b,atol = rand(6),rand(6),rand()
+        @test isconverged(a,b,atol) == (res(a,b) < atol)
+    end
+    # ... and the floor must only ever make convergence easier
+    @test isconverged([1.0,2.0],[1.0,2.0],0.0,1e-12)      # Δ=0 passes any floor
+    @test !isconverged([1.0,2.0],[1.5,2.0],1e-3,0.0)
+
+    # the near-zero case the floor exists for: an absolutely tiny step off an almost-zero
+    # state is a huge RELATIVE one, so the pure test refuses to converge on noise
+    x0, x1 = fill(1e-8,4), fill(2e-8,4)
+    @test res(x0,x1) > 0.5                    # 100% relative change
+    @test !isconverged(x0,x1,1e-3,0.0)
+    @test  isconverged(x0,x1,1e-3,1e-6)       # ... but 1e-8 is below anything we resolve
+    # a floor must NOT rescue a genuinely unconverged state at working magnitude
+    y0, y1 = fill(10.0,4), fill(11.0,4)
+    @test !isconverged(y0,y1,1e-3,1e-6)
+
     for mem in ARRAYS
         # x lives on `mem`, a/b stay on the CPU: matches how CoupledSimulation calls these
         # (pnts/forces are always CPU-resident, independent of the coupling scheme's `mem`)
@@ -69,18 +88,42 @@ end
 end
 
 # toy contracting fixed-point map x = A*x + c, run to convergence through `update!`
-function fixedpoint(cache, cp; maxiter, mem=Array)
+# (no `redirect_stdout` needed: `update!` is quiet unless asked, see "coupling scheme contract")
+function fixedpoint(cache, cp; maxiter, mem=Array, kwargs...)
     # unpack cache and set iter
     A,x,c = cache; it = 0
-    redirect_stdout(devnull) do
-        for i in 1:maxiter
-            it = i
-            done = update!(cp, mem(A*x.+c); atol=1e-8)
-            x = Array(cp.x)
-            done === true && break
-        end
+    for i in 1:maxiter
+        it = i
+        done = update!(cp, mem(A*x.+c); atol=1e-8, kwargs...)
+        x = Array(cp.x)
+        done === true && break
     end
     return it,x
+end
+
+@testset "coupling scheme contract" begin
+    # every scheme returns a Bool from both paths, prints nothing unless asked, and honours
+    # the absolute floor. `Relaxation.update!` used to fall off the end of the non-converged
+    # path and return `cp.x`, so a caller could not write `update!(cp,...) && ...`.
+    for cp in (Relaxation(zeros(4);relax=0.1), IQNCoupling(zeros(4);relax=0.1,maxCol=4))
+        @test update!(cp, [1.0,2.0,3.0,4.0]; atol=1e-8) isa Bool     # not converged
+        @test update!(cp, copy(cp.x); atol=1e-8) === true            # converged
+    end
+    # `redirect_stdout` wants a real stream, not an IOBuffer
+    capture(f) = mktemp() do _, io
+        redirect_stdout(f, io); flush(io); seekstart(io); read(io, String)
+    end
+    for cp in (Relaxation(zeros(4);relax=0.1), IQNCoupling(zeros(4);relax=0.1,maxCol=4))
+        @test isempty(capture(() -> update!(cp, [1.0,2.0,3.0,4.0]; atol=1e-8)))
+        @test occursin("r₂", capture(() -> update!(cp, [9.0,9.0,9.0,9.0]; atol=1e-8, verbose=true)))
+    end
+    # the floor converges a step that the relative test alone rejects, through the scheme:
+    # both start at x=0, so a 2e-8 step is an infinite relative change and a negligible
+    # absolute one -- the flag's held-flat phase in miniature
+    for mk in (() -> Relaxation(zeros(4);relax=0.1), () -> IQNCoupling(zeros(4);relax=0.1,maxCol=4))
+        @test !update!(mk(), fill(2e-8,4); atol=1e-3)
+        @test  update!(mk(), fill(2e-8,4); atol=1e-3, ftol=1e-6) === true
+    end
 end
 
 @testset "Relaxation.jl" begin
@@ -135,4 +178,103 @@ end
         @test sim.flow.Δt == Δt0 && isempty(sim.pois.n)
         @test sim.body.curve.pnts ≈ pnts0
     end
+end
+
+# a body with no interface points of its own: `body_pnts` has no method for it, so the
+# `AbstractBody` fallback returns 0x0 -- the case a `MeshBody` is in by construction
+sphere(L) = AutoBody((x,t)->√sum(abs2,x .- L) - L/4)
+
+@testset "CoupledSimulation sizing" begin
+    curve = BSplineCurve(SA_F32[0 1 2 3; 0 0 0 0]; degree=1)
+    f64 = (u=(zeros(Float64,2,4),zeros(Float64,2,4),zeros(Float64,2,4)),)
+
+    # the interface follows the STRUCTURE's precision, not the Float32 flow's, and the
+    # checkpoints with it -- otherwise every `revert!` round-trips a Float64 solve
+    # through Float32 and the coupling chases a tolerance below its own noise
+    sim = CoupledSimulation((16,16),(1f0,0f0),8f0; body=DynamicNurbsBody(curve), struc=f64, T=Float32)
+    @test eltype(sim.flow.p) == Float32
+    @test eltype(sim.pnts) == Float64 && eltype(sim.forces) == Float64
+    @test eltype(sim.dˢ) == eltype(sim.vˢ) == eltype(sim.aˢ) == Float64
+    @test eltype(sim.cpl.x) == Float64
+    # `relax::T` on the coupling constructors is a strict assertion: the Float32 default
+    # against this Float64 interface was a TypeError until it was coerced
+    @test sim.cpl.ω isa Float64
+
+    # `Tc` opts back into the flow's precision
+    sim32 = CoupledSimulation((16,16),(1f0,0f0),8f0; body=DynamicNurbsBody(curve), struc=f64,
+                              T=Float32, Tc=Float32)
+    @test eltype(sim32.pnts) == Float32 && eltype(sim32.dˢ) == Float32
+
+    # a body WITH interface points sizes `pnts` from them ...
+    @test size(sim.pnts) == size(CoupledSimulations.body_pnts(sim.body))
+    # ... and one without falls back to the force layout, so `Nint` sizes both halves and
+    # the coupling comes out usable instead of empty
+    @test CoupledSimulations.body_pnts(sphere(8f0)) == zeros(0,0)
+    nb = CoupledSimulation((16,16),(1f0,0f0),8f0; body=sphere(8f0), struc=f64, T=Float32, Nint=7)
+    @test size(nb.pnts) == size(nb.forces) == (2,7)
+    @test length(nb.cpl.x) == 2*2*7          # both halves, not just the forces
+end
+
+@testset "reset_window!" begin
+    cp = IQNCoupling(zeros(12);relax=0.1,maxCol=4)
+    for _ in 1:3; update!(cp, rand(12); atol=1e-12); end
+    @test cp.iter[:k] > 0
+    @test reset_window!(cp) === nothing
+    @test cp.iter[:k] == 0
+    # a scheme with no secant memory must accept it silently rather than error
+    @test reset_window!(Relaxation(zeros(12);relax=0.1)) === nothing
+end
+
+@testset "sim_step!" begin
+    # A linear FSI-shaped fixed point driven through the two callbacks:
+    #   structure!  p = Ms*f + p0        fluid!  f = Kf*p + f0
+    # contracting, so it has a unique solution the coupling must find.
+    Ms, p0, Kf, f0 = 0.5, 1.0, -0.4, 2.0
+    pstar = (Ms*f0 + p0)/(1 - Ms*Kf); fstar = Kf*pstar + f0
+
+    # the bookkeeping a real flow step leaves behind and `revert!` pops back off: one Δt
+    # and two Poisson iteration counts. A `fluid!` that skips it underflows `revert!`.
+    function fake_flow!(sim)
+        push!(sim.flow.Δt, sim.flow.Δt[end]); push!(sim.pois.n, 2); push!(sim.pois.n, 2)
+    end
+    structure!(sim,δt) = (sim.pnts .= Ms .* sim.forces .+ p0)
+    fluid!(sim,δt) = (fake_flow!(sim); sim.forces .= Kf .* sim.pnts .+ f0)
+
+    struc = (u=(zeros(Float64,2,4),zeros(Float64,2,4),zeros(Float64,2,4)),)
+    mk() = CoupledSimulation((16,16),(1f0,0f0),8f0; body=sphere(8f0), struc, T=Float32, Nint=4)
+
+    sim = mk()
+    nΔt = length(sim.flow.Δt)
+    it = sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30)
+    @test it isa Int && 1 < it < 30                     # converged, and not on the first try
+    @test all(≈(pstar), sim.pnts) && all(≈(fstar), sim.forces)
+    # exactly one accepted flow step survives: every rejected sub-iteration was reverted
+    @test length(sim.flow.Δt) == nΔt + 1
+    @test length(sim.pois.n) == 2
+
+    # a cap is a warning and a returned count, not a throw
+    sim = mk()
+    it = @test_logs (:warn,) match_mode=:any sim_step!(sim, structure!, fluid!; atol=1e-14, maxiter=2)
+    @test it == 2
+
+    # either scheme drops into the same loop, and relaxation needs more sub-iterations than
+    # quasi-Newton. Both must actually CONVERGE for that comparison to mean anything -- a run
+    # that hits the cap would satisfy `>` for the wrong reason
+    simR = CoupledSimulation((16,16),(1f0,0f0),8f0; body=sphere(8f0), struc, T=Float32,
+                             Nint=4, QuasiNewton=false, relax=0.5)
+    itR = sim_step!(simR, structure!, fluid!; atol=1e-10, maxiter=200)
+    itQ = sim_step!(mk(),  structure!, fluid!; atol=1e-10, maxiter=200)
+    @test itR < 200 && itQ < 200
+    @test itR > itQ
+    @test all(≈(pstar), simR.pnts)          # and lands on the same fixed point
+
+    # a second step costs no more than the first, and `reuse=false` is accepted and still
+    # converges. This toy map is memoryless -- the interface is already at the fixed point
+    # when step 2 starts -- so it cannot show reuse paying off: `reset_window!` is unit
+    # tested above, and the flag case is where reuse was actually measured.
+    sim = mk()
+    first  = sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30)
+    second = sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30)
+    @test second <= first
+    @test sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30, reuse=false) < 30
 end

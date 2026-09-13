@@ -23,9 +23,9 @@ function Relaxation(primary::AbstractArray{T},secondary::AbstractArray{T};
     concatenate!(x,primary,secondary,subs)
     Relaxation(x;relax,subs,mem)
 end
-function update!(cp::Relaxation{T}, xᵏ; atol=10eps(T), verbose=false, kwargs...) where T
-    # check convergence
-    r₂ = res(cp.x, xᵏ); converged = r₂<atol
+function update!(cp::Relaxation{T}, xᵏ; atol=10eps(T), ftol=zero(T), verbose=false, kwargs...) where T
+    # check convergence; `ftol` is the absolute floor, see `isconverged`
+    r₂ = res(cp.x, xᵏ); converged = isconverged(cp.x, xᵏ, atol, ftol)
     verbose && println(" r₂: $r₂ converged: : $converged")
     converged && return true
     # store variable and residual

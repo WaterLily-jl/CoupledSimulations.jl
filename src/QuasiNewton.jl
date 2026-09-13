@@ -31,9 +31,9 @@ function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
     IQNCoupling(x⁰;relax,maxCol,subs,mem)
 end
 
-function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), stol=1e-2, verbose=false, kwargs...) where T # k=iteration steps
-    # compute the residuals
-    rᵏ = xᵏ .- cp.x; r₂ = res(cp.x, xᵏ); converged = r₂<atol
+function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), ftol=zero(T), stol=1e-2, verbose=false, kwargs...) where T # k=iteration steps
+    # compute the residuals; `ftol` is the absolute floor, see `isconverged`
+    rᵏ = xᵏ .- cp.x; r₂ = res(cp.x, xᵏ); converged = isconverged(cp.x, xᵏ, atol, ftol)
     verbose && println(" r₂: $r₂ converged: : $converged")
     # check convergence, if converged add this to the QR
     if converged
