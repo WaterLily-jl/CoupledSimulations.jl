@@ -8,7 +8,7 @@ using Reexport
 @reexport using WaterLily
 
 include("utils.jl")
-export res,isconverged,concatenate!,revert! #,forces!
+export res,isconverged,resnorm,window_floor!,concatenate!,revert! #,forces!
 
 include("QRFactorization.jl")
 export QRFactorization,apply_QR!
@@ -178,6 +178,18 @@ reset_window!(::AbstractCoupling) = nothing
 reset_window!(cp::IQNCoupling) = (cp.iter[:k] = 0; nothing)
 
 """
+    new_window!(cp::AbstractCoupling)
+
+Tell the scheme a new time window is starting, so the next `update!` records the residual it
+begins from -- the scale the `rtol` measure of [`window_floor!`](@ref) is relative to. Called
+by `sim_step!`, and deliberately not inferred from the scheme's converged path: a step that
+hits the iteration cap never takes that path and would carry a stale scale into the next
+window.
+"""
+new_window!(::AbstractCoupling) = nothing
+new_window!(cp::Union{Relaxation,IQNCoupling}) = (cp.r₀[] = zero(eltype(cp.x)); nothing)
+
+"""
     sim_step!(sim::CoupledSimulation, structure!, fluid!; atol, maxiter, reuse, verbose)
 
 One implicitly-coupled time step. Each sub-iteration solves the structure under the current
@@ -208,16 +220,18 @@ sitting at different times.
 secant window roll across steps. The default keeps it, which is how IQN-ILS builds up the
 added-mass Jacobian rather than rediscovering it from relaxation every step.
 
-`atol` is a tolerance on the *relative* interface residual; pass `ftol` as an absolute floor
-when the coupling variable passes through zero, or the loop sub-iterates against noise there.
-See [`isconverged`](@ref).
+`atol` is a tolerance on the *relative* interface residual; when the coupling variable passes
+through zero that test measures noise, and the loop sub-iterates against it. Two floors are
+available for that: `ftol`, an absolute number in the units of the coupling variable, and
+`rtol`, a factor on the residual each window starts from, which needs no such number. See
+[`window_floor!`](@ref) and [`isconverged`](@ref).
 
 Hitting `maxiter` warns rather than throws: one capped step is usually a transient, and the
 caller can see it in the returned count.
 """
-function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0, maxiter=25,
-                   reuse=true, verbose=false)
-    store!(sim)
+function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0, rtol=0,
+                   maxiter=25, reuse=true, verbose=false)
+    store!(sim); new_window!(sim.cpl)
     reuse || reset_window!(sim.cpl)
     for iter in 1:maxiter
         δt = Float64(sim.flow.Δt[end])      # read HERE, see the note above
@@ -225,7 +239,7 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0
         fluid!(sim, δt)
         # `update!` overwrites both arrays in place with the accelerated values; it is the
         # force half that the structure is then solved with on the next sub-iteration
-        update!(sim.cpl, sim.pnts, sim.forces; atol, ftol, verbose) && return iter
+        update!(sim.cpl, sim.pnts, sim.forces; atol, ftol, rtol, verbose) && return iter
         if iter == maxiter
             @warn "coupling hit the iteration cap" iter atol
             return iter
@@ -233,6 +247,6 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0
         revert!(sim)
     end
 end
-export CoupledSimulation,store!,revert!,sim_step!,reset_window!
+export CoupledSimulation,store!,revert!,sim_step!,reset_window!,new_window!
 
 end

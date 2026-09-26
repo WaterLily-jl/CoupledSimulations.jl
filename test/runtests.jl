@@ -225,6 +225,45 @@ end
     @test reset_window!(Relaxation(zeros(12);relax=0.1)) === nothing
 end
 
+struct NoWindowState <: CoupledSimulations.AbstractCoupling end
+
+@testset "window_floor! / rtol" begin
+    # `rtol` replaces the absolute `ftol` with a factor on the residual the time window started
+    # from -- preCICE's residual-relative measure, which carries no case-specific scale
+    cp = IQNCoupling(zeros(4);relax=0.1,maxCol=4)
+    @test window_floor!(cp, fill(3.0,4), 1e-6, 0.0) == 1e-6   # rtol=0 leaves `ftol` alone ...
+    @test cp.r₀[] == 0.0                                      # ... and measures nothing
+    new_window!(cp)
+    @test window_floor!(cp, fill(3.0,4), 0.0, 0.5) ≈ 3.0      # ‖[3,3,3,3]‖ = 6
+    @test cp.r₀[] ≈ 6.0
+    @test window_floor!(cp, fill(0.3,4), 0.0, 0.5) ≈ 3.0      # the window's scale, not this iteration's
+    @test window_floor!(cp, fill(0.3,4), 10.0, 0.5) == 10.0   # whichever floor is the larger
+    new_window!(cp)                                           # ... and a new window re-measures
+    @test window_floor!(cp, fill(0.3,4), 0.0, 0.5) ≈ 0.3
+
+    # a scheme with no such state must accept the call rather than error
+    @test new_window!(NoWindowState()) === nothing
+
+    for mem in ARRAYS   # the residual reduction can be on the device; r₀ stays a CPU scalar
+        cp = IQNCoupling(zeros(4)|>mem;relax=0.1,maxCol=4,mem)
+        new_window!(cp)
+        @test window_floor!(cp, mem(fill(3.0,4)), 0.0, 0.5) ≈ 3.0
+        @test cp.r₀[] isa Float64
+    end
+
+    # through a scheme: a residual well below the one the explicit predictor left converges
+    # under `rtol`, and is rejected by the relative test alone
+    for mk in (() -> Relaxation(zeros(4);relax=0.1), () -> IQNCoupling(zeros(4);relax=0.1,maxCol=4))
+        cp = mk(); new_window!(cp)
+        @test !update!(cp, [1.0,0.0,0.0,0.0]; atol=1e-8, rtol=0.6)   # this sets r₀ = 1
+        @test cp.r₀[] ≈ 1.0
+        @test  update!(cp, [0.15,0.0,0.0,0.0]; atol=1e-8, rtol=0.6) === true
+        cp = mk(); new_window!(cp)
+        @test !update!(cp, [1.0,0.0,0.0,0.0]; atol=1e-8)
+        @test !update!(cp, [0.15,0.0,0.0,0.0]; atol=1e-8)
+    end
+end
+
 @testset "sim_step!" begin
     # A linear FSI-shaped fixed point driven through the two callbacks:
     #   structure!  p = Ms*f + p0        fluid!  f = Kf*p + f0

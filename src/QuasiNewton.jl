@@ -13,13 +13,14 @@ struct IQNCoupling{T,Vf<:AbstractArray{T},Mf<:AbstractArray{T}} <: AbstractCoupl
     QR :: QRFactorization  # QR factorization
     subs :: Tuple          # (primary range, secondary range) into the flat coupling vector
     iter :: Dict{Symbol,Int64}      # iteration counter #### origin: Int16
+    r₀ :: Base.RefValue{T}          # residual this time window started from, for `rtol`
     function IQNCoupling(z::AbstractVector{T};relax=0.5f0,maxCol::Integer=100,
                          Preconditionner=ResidualSum,subs=(),mem=Array) where T
         N = length(z); M = min(N÷3,maxCol) ###
         x,r =         zeros(T,N) |> mem,     zeros(T,N) |> mem
         V, W, c = zeros(T,(N,M)) |> mem, zeros(T,(N,M)) |> mem, zeros(T,M) |> mem
         new{T,typeof(z),typeof(V)}(relax,z,x,r,V,W,c,Preconditionner(N;T=T,mem=mem),
-                                    QRFactorization(V,0,0;f=mem),subs,Dict(:k=>0,:first=>1))
+                                    QRFactorization(V,0,0;f=mem),subs,Dict(:k=>0,:first=>1),Ref(zero(T)))
     end
 end
 function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
@@ -31,9 +32,10 @@ function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
     IQNCoupling(x⁰;relax,maxCol,subs,mem)
 end
 
-function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), ftol=zero(T), stol=1e-2, verbose=false, kwargs...) where T # k=iteration steps
-    # compute the residuals; `ftol` is the absolute floor, see `isconverged`
-    rᵏ = xᵏ .- cp.x; r₂ = res(cp.x, xᵏ); converged = isconverged(cp.x, xᵏ, atol, ftol)
+function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), ftol=zero(T), rtol=zero(T), stol=1e-2, verbose=false, kwargs...) where T # k=iteration steps
+    # compute the residuals; the floor is `ftol` or `rtol`·(this window's first residual)
+    rᵏ = xᵏ .- cp.x; r₂ = res(cp.x, xᵏ)
+    converged = isconverged(cp.x, xᵏ, atol, window_floor!(cp, xᵏ, ftol, rtol))
     verbose && println(" r₂: $r₂ converged: : $converged")
     # check convergence, if converged add this to the QR
     if converged

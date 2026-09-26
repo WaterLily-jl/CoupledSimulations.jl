@@ -26,8 +26,32 @@ The difference is formed here and again in `res` when a scheme reports both. Tha
 extra reduction over the coupling vector per sub-iteration, against a Poisson solve.
 """
 function isconverged(xᵏ::AbstractArray{T},xᵏ⁺¹::AbstractArray{T},atol,ftol=zero(T)) where T
-    Δ = sqrt(sum(abs2,xᵏ⁺¹.-xᵏ))
-    return Δ < atol*sqrt(sum(abs2,xᵏ)+eps(T)) + ftol
+    return resnorm(xᵏ,xᵏ⁺¹) < atol*sqrt(sum(abs2,xᵏ)+eps(T)) + ftol
+end
+
+"absolute residual norm, the numerator of [`res`](@ref)"
+resnorm(xᵏ::AbstractArray{T},xᵏ⁺¹::AbstractArray{T}) where T = sqrt(sum(abs2,xᵏ⁺¹.-xᵏ))
+
+"""
+    window_floor!(cp, xᵏ, ftol, rtol)
+
+The absolute floor to hand [`isconverged`](@ref) this sub-iteration: `ftol`, or `rtol` times
+the residual the current time window started from, whichever is larger.
+
+That second measure is preCICE's `residual-relative-convergence-measure`, and it is what to
+reach for when `ftol` would have to be guessed. It converges a step once its residual has
+fallen by a factor below the one the explicit predictor left behind, so it carries no scale of
+its own: nothing to measure, nothing to rescale when the case changes resolution or units.
+`ftol` is an absolute number in the units of the coupling variable, which has to come from
+somewhere -- a measured load, a dynamic pressure -- and is wrong again as soon as that changes.
+
+[`new_window!`](@ref) clears the stored residual, so the first `update!` of each window sets
+it. `rtol=0`, the default, skips all of this and leaves `ftol` alone.
+"""
+function window_floor!(cp, xᵏ, ftol, rtol)
+    iszero(rtol) && return ftol
+    iszero(cp.r₀[]) && (cp.r₀[] = resnorm(cp.x,xᵏ))
+    return max(ftol, rtol*cp.r₀[])
 end
 
 # utility function; subs = (primary range, secondary range) into the flat coupling vector x
