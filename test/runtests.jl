@@ -227,6 +227,14 @@ end
 
 struct NoWindowState <: CoupledSimulations.AbstractCoupling end
 
+@testset "pois_n" begin
+    # `revert!` pops the solves a rejected sub-iteration logged. A solver that nests another
+    # (BiotSavartPoisson pushes to the multigrid it wraps) keeps that history one level down
+    @test pois_n((; n=[1,2,3])) == [1,2,3]
+    @test pois_n((; ml=(; n=[4,5]))) == [4,5]
+    @test pois_n((; ml=(; ml=(; n=[6])))) == [6]
+end
+
 @testset "window_floor! / rtol" begin
     # `rtol` replaces the absolute `ftol` with a factor on the residual the time window started
     # from -- preCICE's residual-relative measure, which carries no case-specific scale

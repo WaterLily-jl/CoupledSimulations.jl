@@ -56,6 +56,7 @@ which are updated in place by the structural solver.
 store_body(body::AbstractBody) = body
 revert_body(::AbstractBody, stored) = stored
 
+import ParametricBodies
 import ParametricBodies: NurbsCurve,NurbsLocator,ParametricBody
 body_pnts(body::ParametricBody) = body.curve.pnts
 store_body(body::ParametricBody) = (copy(body.curve.pnts),copy(body.dotS.pnts))
@@ -63,7 +64,12 @@ function revert_body(body::ParametricBody, stored)
     pts,dpts = stored
     curve = NurbsCurve(pts,body.curve.knots,body.curve.wgts)
     dotS = NurbsCurve(dpts,body.curve.knots,body.curve.wgts)
-    ParametricBody(curve,dotS,NurbsLocator(curve),body.map,body.scale,body.half_thk,body.boundary)
+    # rebuild the locator through ParametricBodies' own API rather than constructing one here:
+    # a bare `NurbsLocator(curve)` drops whatever the locator had cached about the body (the
+    # far-field thickness bound, on versions that carry one), which silently disables its
+    # cheap rejection from the first reverted sub-iteration onwards
+    locate = ParametricBodies.update!(body.locate,curve,zero(eltype(pts)))
+    ParametricBody(curve,dotS,locate,body.map,body.scale,body.half_thk,body.boundary)
 end
 
 import WaterLilyMeshBodies
@@ -148,6 +154,18 @@ function store!(sim::CoupledSimulation)
 end
 
 """
+    pois_n(pois)
+
+The solver-iteration history a Poisson type appends to on every solve. `Poisson` and
+`MultiLevelPoisson` keep it in `n`; a solver that wraps another keeps it one level down --
+`BiotSavartPoisson`'s `mom_project!` pushes to the multigrid it nests as `ml`, and has no `n`
+of its own. `revert!` has to drop the entries a rejected sub-iteration added, wherever they
+went, or the recorded iteration count grows by the whole coupling loop rather than by the one
+step that was accepted.
+"""
+pois_n(pois) = hasproperty(pois,:n) ? pois.n : pois_n(pois.ml)
+
+"""
     revert!(sim::CoupledSimulation)
 
 Reverts to the previous state of a coupled simulation for implicit coupling.
@@ -156,8 +174,8 @@ function revert!(sim::CoupledSimulation)
     sim.flow.u .= sim.uˢ
     sim.flow.p .= sim.pˢ
     pop!(sim.flow.Δt)
-    # pop the last two iter in the poisson solver
-    pop!(sim.pois.n); pop!(sim.pois.n)
+    # pop the two solves `mom_step!` logged, wherever this solver keeps its history
+    n = pois_n(sim.pois); pop!(n); pop!(n)
     sim.struc.u[1] .= sim.dˢ
     sim.struc.u[2] .= sim.vˢ
     sim.struc.u[3] .= sim.aˢ
@@ -247,6 +265,6 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0
         revert!(sim)
     end
 end
-export CoupledSimulation,store!,revert!,sim_step!,reset_window!,new_window!
+export CoupledSimulation,store!,revert!,sim_step!,reset_window!,new_window!,pois_n
 
 end
