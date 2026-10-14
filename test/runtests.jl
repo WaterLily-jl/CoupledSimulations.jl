@@ -3,6 +3,9 @@ using LinearAlgebra
 using StaticArrays
 using CoupledSimulations
 using ParametricBodies: BSplineCurve,NurbsCurve,DynamicNurbsBody
+import WaterLilyMeshBodies
+using WaterLilyMeshBodies: MeshBody
+import ImplicitBVH
 using CUDA
 
 # CuArray is only exercised if a functional GPU is available; CI without a GPU just runs Array
@@ -102,7 +105,7 @@ function fixedpoint(cache, cp; maxiter, mem=Array, kwargs...)
 end
 
 @testset "coupling scheme contract" begin
-    # every scheme returns a Bool from both paths, prints nothing unless asked, and honours
+    # every scheme returns a Bool from both paths, logs rather than prints, and honours
     # the absolute floor. `Relaxation.update!` used to fall off the end of the non-converged
     # path and return `cp.x`, so a caller could not write `update!(cp,...) && ...`.
     for cp in (Relaxation(zeros(4);relax=0.1), IQNCoupling(zeros(4);relax=0.1,maxCol=4))
@@ -115,7 +118,20 @@ end
     end
     for cp in (Relaxation(zeros(4);relax=0.1), IQNCoupling(zeros(4);relax=0.1,maxCol=4))
         @test isempty(capture(() -> update!(cp, [1.0,2.0,3.0,4.0]; atol=1e-8)))
-        @test occursin("r₂", capture(() -> update!(cp, [9.0,9.0,9.0,9.0]; atol=1e-8, verbose=true)))
+        @test_logs (CoupledSimulations._coupling, r", false\n$") min_level=CoupledSimulations._coupling update!(cp, [9.0,9.0,9.0,9.0]; atol=1e-8)
+    end
+    # `coupling_logger` writes the coupling to its own file and leaves the pressure log alone
+    mktempdir() do dir
+        name = joinpath(dir,"run"); old = CoupledSimulations.Logging.global_logger()
+        try
+            coupling_logger(name)
+            update!(Relaxation(zeros(4);relax=0.1), [1.0,2.0,3.0,4.0]; atol=1e-8)
+        finally
+            CoupledSimulations.Logging.global_logger(old)
+        end
+        lines = readlines(name*"_coupling.log")
+        @test startswith(lines[1], "t, Δt, iter") && endswith(lines[2], ", false")
+        @test !occursin("false", read(name*".log", String))
     end
     # the floor converges a step that the relative test alone rejects, through the scheme:
     # both start at x=0, so a 2e-8 step is an infinite relative change and a negligible
@@ -213,6 +229,25 @@ sphere(L) = AutoBody((x,t)->√sum(abs2,x .- L) - L/4)
     nb = CoupledSimulation((16,16),(1f0,0f0),8f0; body=sphere(8f0), struc=f64, T=Float32, Nint=7)
     @test size(nb.pnts) == size(nb.forces) == (2,7)
     @test length(nb.cpl.x) == 2*2*7          # both halves, not just the forces
+end
+
+@testset "body extensions" begin
+    # loading ParametricBodies/WaterLilyMeshBodies is what brings in their methods
+    @test Base.get_extension(CoupledSimulations, :ParametricBodiesExt) isa Module
+    @test Base.get_extension(CoupledSimulations, :WaterLilyMeshBodiesExt) isa Module
+    # a `MeshBody` is mutated in place by `update!`, so the checkpoint must be a copy: the
+    # generic fallback would alias the very arrays the next sub-iteration overwrites
+    mesh = [SA_F32[0 0 1; 0 0 0; 1 0 0], SA_F32[0 0 1; 1 0 0; 0 1 0]]
+    body = MeshBody(mesh, zero(mesh), ImplicitBVH.BVH(ImplicitBVH.BBox{Float32}.(mesh), ImplicitBVH.BBox{Float32}))
+    mesh0 = copy(mesh) # the body holds `mesh` itself
+    stored = CoupledSimulations.store_body(body)
+    moved = WaterLilyMeshBodies.update!(body, [m .+ 1f0 for m in mesh0], 0.5)
+    @test moved.mesh ≈ [m .+ 1 for m in mesh0] && all(v -> all(≈(2f0), v), moved.velocity)
+    back = CoupledSimulations.revert_body(moved, stored)
+    @test back.mesh == mesh0 && all(iszero, back.velocity)
+    # a body without a force method says so, rather than leaving `sim.forces` stale
+    sim = CoupledSimulation((16,16),(1f0,0f0),8f0; body=sphere(8f0), struc=(u=(zeros(2,4),zeros(2,4),zeros(2,4)),), T=Float32)
+    @test_throws ArgumentError interface_forces!(sim)
 end
 
 @testset "reset_window!" begin

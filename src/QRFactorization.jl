@@ -36,7 +36,7 @@ function QRFactorization(V::AbstractMatrix{T},singularityLimit::T) where T
 end
 """
     apply_QR!(QR::QRFactorization, V, W, _col; singularityLimit::T=1e-2)
-    
+
 Compute the QR facorisation of `V` for a given singularity limit and delete the column of
 `V` and `W` that do not pass the threshold criterion.
 """
@@ -85,7 +85,7 @@ function insertColumn!(QR::QRFactorization{T}, k::Int, vec::AbstractVector{T}, s
 
     # try to orthogonalize the new vector
     err, rho_orth = orthogonalize(QR.Q, v, u, QR.dims[1]-1)
-    
+
     if rho_orth <= eps(T) || err < 0
         @debug "The ratio ||v_orth|| / ||v|| is extremely small and either the orthogonalization process of column v failed or the system is quadratic."
         QR.dims[1] -= 1
@@ -112,7 +112,7 @@ function insertColumn!(QR::QRFactorization{T}, k::Int, vec::AbstractVector{T}, s
     for j in k+1:QR.dims[1]
         QR.R[j, j] = zero(T)
     end
-    
+
     # add to the right
     QR.Q[:, QR.dims[1]] = v
 
@@ -157,7 +157,7 @@ function orthogonalize(Q::AbstractMatrix{T}, v::AbstractVector{T}, r::AbstractVe
             s[j] = r_ij
             u .+= Qc * r_ij
         end
-        
+
         for j in 1:colNum
             r[j] += s[j]
         end

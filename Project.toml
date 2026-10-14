@@ -7,16 +7,24 @@ version = "0.1.0"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
-ParametricBodies = "06905c2e-4b4a-4765-8bb9-c6b6b2b99b1d"
+LoggingExtras = "e6f89c97-d47a-5376-807f-9c37f3926c36"
 Reexport = "189a3867-3050-52da-a836-e630ba90ab69"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 WaterLily = "ed894a53-35f9-47f1-b17f-85db9237eebd"
+
+[weakdeps]
+ParametricBodies = "06905c2e-4b4a-4765-8bb9-c6b6b2b99b1d"
 WaterLilyMeshBodies = "634e6054-d510-4276-b3a3-6481ab5b18dc"
+
+[extensions]
+ParametricBodiesExt = "ParametricBodies"
+WaterLilyMeshBodiesExt = "WaterLilyMeshBodies"
 
 [compat]
 KernelAbstractions = "0.9.34"
 LinearAlgebra = "1.11.0"
 Logging = "1.11.0"
+LoggingExtras = "1.1"
 ParametricBodies = "0.3.1"
 Reexport = "1.2.2"
 StaticArrays = "1.9.13"

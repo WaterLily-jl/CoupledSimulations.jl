@@ -3,12 +3,39 @@ module CoupledSimulations
 
 using WaterLily
 using StaticArrays
+using Logging, LoggingExtras
 
 using Reexport
 @reexport using WaterLily
 
 include("utils.jl")
 export res,isconverged,resnorm,window_floor!,concatenate!,revert! #,forces!
+
+# custom log level for the coupling, next to WaterLily's `_psolver` (-123)
+_coupling = Logging.LogLevel(-124)
+macro cplog(exs...)
+    quote
+        @logmsg _coupling $(map(x -> esc(x), exs)...)
+    end
+end
+"""
+    coupling_logger(fname="CoupledSimulations")
+
+Log the pressure solver to `fname.log`, as `WaterLily.logger` does, and the coupling to
+`fname_coupling.log`, one line per sub-iteration: `t, Δt, iter, r₂, ‖r‖, floor, converged`.
+Warnings and errors still reach the console.
+"""
+function coupling_logger(fname::String="CoupledSimulations")
+    name = endswith(fname,".log") ? fname[1:end-4] : fname
+    WaterLily.logger(name)
+    delete!(ENV,"JULIA_DEBUG") # else the console child prints every debug message
+    coupling = FormatLogger(name*"_coupling.log"; append=false) do io, args
+        args.level == _coupling && print(io, args.message)
+    end
+    global_logger(TeeLogger(global_logger(), coupling, ConsoleLogger(stderr, Logging.Warn)))
+    @cplog "t, Δt, iter, r₂, ‖r‖, floor, converged\n"
+end
+export coupling_logger
 
 include("QRFactorization.jl")
 export QRFactorization,apply_QR!
@@ -39,8 +66,8 @@ end
 """
     body_pnts(body::AbstractBody)
 
-Interface points used to size the coupling variable. Falls back to an empty
-array for bodies with no such notion; specialised for `ParametricBody` below.
+Interface points used to size the coupling variable.
+Must be specialized in an extensions for each `AbstractBody` subtype.
 """
 body_pnts(::AbstractBody) = zeros(0,0)
 
@@ -48,42 +75,13 @@ body_pnts(::AbstractBody) = zeros(0,0)
     store_body(body::AbstractBody)
     revert_body(body::AbstractBody, stored)
 
-Checkpoint/restore a body's state for implicit coupling sub-iterations. `AbstractBody`s
-are immutable and replaced wholesale when they move, so the generic fallback just keeps
-a reference; `ParametricBody` is specialised to copy its (mutable) NURBS control points,
-which are updated in place by the structural solver.
+Checkpoint/restore a body's state for implicit coupling sub-iterations. Most `AbstractBody`s
+are immutable and replaced entirely when they are updated, so the generic fallback keeps a
+reference.
+Must be specialized in an extensions for each `AbstractBody` subtype.
 """
 store_body(body::AbstractBody) = body
 revert_body(::AbstractBody, stored) = stored
-
-import ParametricBodies
-import ParametricBodies: NurbsCurve,NurbsLocator,ParametricBody
-body_pnts(body::ParametricBody) = body.curve.pnts
-store_body(body::ParametricBody) = (copy(body.curve.pnts),copy(body.dotS.pnts))
-function revert_body(body::ParametricBody, stored)
-    pts,dpts = stored
-    curve = NurbsCurve(pts,body.curve.knots,body.curve.wgts)
-    dotS = NurbsCurve(dpts,body.curve.knots,body.curve.wgts)
-    # rebuild the locator through ParametricBodies' own API rather than constructing one here:
-    # a bare `NurbsLocator(curve)` drops whatever the locator had cached about the body (the
-    # far-field thickness bound, on versions that carry one), which silently disables its
-    # cheap rejection from the first reverted sub-iteration onwards
-    locate = ParametricBodies.update!(body.locate,curve,zero(eltype(pts)))
-    ParametricBody(curve,dotS,locate,body.map,body.scale,body.half_thk,body.boundary)
-end
-
-import WaterLilyMeshBodies
-import WaterLilyMeshBodies: MeshBody
-# `MeshBody.update!` mutates `.mesh`/`.velocity` in place, unlike `ParametricBody`'s
-# wholesale-replaced NURBS control points, so the generic `AbstractBody` fallback
-# (reference-only) never actually snapshots anything: `store_body` would alias the
-# very arrays `update!` goes on to mutate. Copy them out explicitly instead.
-store_body(body::MeshBody) = (copy(body.mesh),copy(body.velocity))
-function revert_body(body::MeshBody, stored)
-    mesh,velocity = stored
-    body.velocity .= velocity
-    WaterLilyMeshBodies.update!(body,mesh,0) # restores mesh and rebuilds the BVH
-end
 
 """
     CoupledSimulation()
@@ -140,6 +138,18 @@ Base.getproperty(f::CoupledSimulation, s::Symbol) = s in propertynames(f) ? getf
 Base.setproperty!(f::CoupledSimulation, s::Symbol, v) = s === :body ? (f.sim.body = v) : setfield!(f, s, v)
 
 """
+    interface_forces!(sim::CoupledSimulation, args...; kwargs...)
+
+Write the loa puts on the body intd the flowo `sim.forces`, dispatched on the body type. The
+WaterLilyMeshBodies extension provides `interface_forces!(sim, sf::SurfaceForces, grid...)`
+for a `MeshBody`.
+"""
+interface_forces!(sim::CoupledSimulation, args...; kwargs...) = interface_forces!(sim.body, sim, args...; kwargs...)
+interface_forces!(body::AbstractBody, sim, args...; kwargs...) =
+    throw(ArgumentError("no `interface_forces!` for a $(nameof(typeof(body))), write `sim.forces` in `fluid!` instead"))
+export interface_forces!
+
+"""
     store!(sim::CoupledSimulation)
 
 Checkpoints that state of a coupled simulation for implicit coupling.
@@ -153,16 +163,7 @@ function store!(sim::CoupledSimulation)
     sim.bˢ = store_body(sim.body)
 end
 
-"""
-    pois_n(pois)
-
-The solver-iteration history a Poisson type appends to on every solve. `Poisson` and
-`MultiLevelPoisson` keep it in `n`; a solver that wraps another keeps it one level down --
-`BiotSavartPoisson`'s `mom_project!` pushes to the multigrid it nests as `ml`, and has no `n`
-of its own. `revert!` has to drop the entries a rejected sub-iteration added, wherever they
-went, or the recorded iteration count grows by the whole coupling loop rather than by the one
-step that was accepted.
-"""
+# clear the Poisson solver's iteration history for a rejected sub-iteration
 pois_n(pois) = hasproperty(pois,:n) ? pois.n : pois_n(pois.ml)
 
 """
@@ -187,10 +188,9 @@ end
 
 Drop the secant information a quasi-Newton scheme has accumulated, so the next `update!`
 starts from plain relaxation. `IQNCoupling` keeps V/W as a rolling window over the last
-`maxCol` (variable,residual) pairs whatever time step they came from -- preCICE's
-`reused-time-windows` -- and zeroing the counter is enough to forget them: `apply_QR!`
-clears `QR.dims` and rebuilds from the newest `k` columns only, so the stale ones are
-never read. A no-op for schemes with no memory.
+`maxCol` (variable,residual) pairs whatever time step they came from and zeroing the counter
+is enough to forget them: `apply_QR!` clears `QR.dims` and rebuilds from the newest `k`
+columns only, so the stale ones are never read. A no-op for schemes with no memory.
 """
 reset_window!(::AbstractCoupling) = nothing
 reset_window!(cp::IQNCoupling) = (cp.iter[:k] = 0; nothing)
@@ -199,16 +199,13 @@ reset_window!(cp::IQNCoupling) = (cp.iter[:k] = 0; nothing)
     new_window!(cp::AbstractCoupling)
 
 Tell the scheme a new time window is starting, so the next `update!` records the residual it
-begins from -- the scale the `rtol` measure of [`window_floor!`](@ref) is relative to. Called
-by `sim_step!`, and deliberately not inferred from the scheme's converged path: a step that
-hits the iteration cap never takes that path and would carry a stale scale into the next
-window.
+begins from -- the scale the `rtol` measure of [`window_floor!`](@ref) is relative to.
 """
 new_window!(::AbstractCoupling) = nothing
 new_window!(cp::Union{Relaxation,IQNCoupling}) = (cp.r₀[] = zero(eltype(cp.x)); nothing)
 
 """
-    sim_step!(sim::CoupledSimulation, structure!, fluid!; atol, maxiter, reuse, verbose)
+    sim_step!(sim::CoupledSimulation, structure!, fluid!; atol, maxiter, reuse)
 
 One implicitly-coupled time step. Each sub-iteration solves the structure under the current
 interface force, moves the body and solves the flow, reads the interface force back, and
@@ -224,40 +221,23 @@ secondary, an interface force), which is also what the coupling scheme accelerat
     fluid!(sim,δt)       reads `sim.pnts`, moves the body, advances the flow,
                          writes `sim.forces`
 
-Anything case-specific -- ramping the load in, holding the structure frozen through a
-start-up transient, recording diagnostics -- belongs in the callbacks, which close over
-whatever state they need.
-
-`δt` is read inside the loop, and must be: `mom_step!` consumes `Δt[end]` and pushes the next
-CFL estimate, which `revert!` pops straight back off. A value hoisted out of the loop is the
-one about to be discarded, so every sub-iteration after the first would march the structure by
-a different Δt than the flow, and the interface residual would be comparing two solvers
-sitting at different times.
-
 `reuse=false` calls [`reset_window!`](@ref) each step instead of letting the quasi-Newton
-secant window roll across steps. The default keeps it, which is how IQN-ILS builds up the
-added-mass Jacobian rather than rediscovering it from relaxation every step.
-
-`atol` is a tolerance on the *relative* interface residual; when the coupling variable passes
-through zero that test measures noise, and the loop sub-iterates against it. Two floors are
-available for that: `ftol`, an absolute number in the units of the coupling variable, and
-`rtol`, a factor on the residual each window starts from, which needs no such number. See
-[`window_floor!`](@ref) and [`isconverged`](@ref).
-
-Hitting `maxiter` warns rather than throws: one capped step is usually a transient, and the
-caller can see it in the returned count.
+secant window roll across step. `atol` is a tolerance on the *relative* interface residual;
+`ftol`, an absolute number in the units of the coupling variable, and `rtol`, a factor on the
+residual each window starts from, which needs no such number
 """
 function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0, rtol=0,
-                   maxiter=25, reuse=true, verbose=false)
+                   maxiter=25, reuse=true)
     store!(sim); new_window!(sim.cpl)
     reuse || reset_window!(sim.cpl)
     for iter in 1:maxiter
         δt = Float64(sim.flow.Δt[end])      # read HERE, see the note above
         structure!(sim, δt)
         fluid!(sim, δt)
+        @cplog "$(sim_time(sim)), $δt, $iter"
         # `update!` overwrites both arrays in place with the accelerated values; it is the
         # force half that the structure is then solved with on the next sub-iteration
-        update!(sim.cpl, sim.pnts, sim.forces; atol, ftol, rtol, verbose) && return iter
+        update!(sim.cpl, sim.pnts, sim.forces; atol, ftol, rtol) && return iter
         if iter == maxiter
             @warn "coupling hit the iteration cap" iter atol
             return iter

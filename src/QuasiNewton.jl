@@ -32,11 +32,11 @@ function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
     IQNCoupling(x⁰;relax,maxCol,subs,mem)
 end
 
-function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), ftol=zero(T), rtol=zero(T), stol=1e-2, verbose=false, kwargs...) where T # k=iteration steps
+function update!(cp::IQNCoupling{T}, xᵏ; atol=10eps(T), ftol=zero(T), rtol=zero(T), stol=1e-2, kwargs...) where T # k=iteration steps
     # compute the residuals; the floor is `ftol` or `rtol`·(this window's first residual)
-    rᵏ = xᵏ .- cp.x; r₂ = res(cp.x, xᵏ)
-    converged = isconverged(cp.x, xᵏ, atol, window_floor!(cp, xᵏ, ftol, rtol))
-    verbose && println(" r₂: $r₂ converged: : $converged")
+    rᵏ = xᵏ .- cp.x; rmin = window_floor!(cp, xᵏ, ftol, rtol)
+    converged = isconverged(cp.x, xᵏ, atol, rmin)
+    @cplog ", $(res(cp.x, xᵏ)), $(resnorm(cp.x, xᵏ)), $rmin, $converged\n"
     # check convergence, if converged add this to the QR
     if converged
        # update V and W matrix
