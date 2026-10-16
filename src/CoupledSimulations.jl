@@ -82,6 +82,9 @@ Must be specialized in an extensions for each `AbstractBody` subtype.
 """
 store_body(body::AbstractBody) = body
 revert_body(::AbstractBody, stored) = stored
+# a `SetBody` checkpoints its parts, so a mutable part (eg. a `MeshBody`) is copied, not aliased
+store_body(body::WaterLily.SetBody) = (store_body(body.a), store_body(body.b))
+revert_body(body::WaterLily.SetBody, stored) = WaterLily.SetBody(body.op, revert_body(body.a,stored[1]), revert_body(body.b,stored[2]))
 
 """
     CoupledSimulation()

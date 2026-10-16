@@ -22,10 +22,11 @@ end
 Sample the surface pressure into `sf` and write the load on the body into `sim.forces`: per
 triangle (`3×ntriangles`) on its own, or as consistent nodal loads with a Ferrite `grid`
 (and optionally its wet `entities`), through `WaterLilyMeshBodies.facet_loads`. `kwargs` go
-to `surface_pressure!`.
+to `surface_pressure!`. When the `MeshBody` is one part of a `SetBody`, eg. a valve in a pipe,
+call `interface_forces!(meshbody, sim, sf, grid...)` with that part.
 """
-function interface_forces!(::MeshBody, sim, sf, grid...; kwargs...)
-    WaterLilyMeshBodies.surface_pressure!(sf, sim; kwargs...)
+function interface_forces!(body::MeshBody, sim, sf, grid...; kwargs...)
+    WaterLilyMeshBodies.surface_pressure!(sf, sim; body, kwargs...)
     F = Array(sf.pressure)
     # MINUS: surface_pressure! returns ∮p·n dA, the force on the fluid, not on the body
     sim.forces .= .-(isempty(grid) ? permutedims(F) : WaterLilyMeshBodies.facet_loads(grid[1], F, grid[2:end]...))
