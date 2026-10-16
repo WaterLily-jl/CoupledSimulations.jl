@@ -10,7 +10,7 @@ Strcuture to hold the facorisation of the coupling matrices.
 struct QRFactorization{T}
     Q :: AbstractMatrix{T} # N×M, potentially GPU-resident (N can be large)
     R :: Matrix{T}         # M×M dense triangular bookkeeping; kept on the CPU regardless of `f`
-    dims :: Vector{Int16} # cols and rows that we actually use, store on the CPU
+    dims :: Vector{Int} # cols and rows that we actually use, store on the CPU (rows is the interface size, past Int16 for a 6k-node shell)
     function QRFactorization(V::AbstractMatrix{T}, cols, rows; f=Array) where T
         N,M = size(V)
         Q, R = zeros(T,(N,M)) |> f, zeros(T,(M,M))
