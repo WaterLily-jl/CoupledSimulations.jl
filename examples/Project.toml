@@ -7,6 +7,7 @@ FerriteGmsh = "4f95f4f8-b27c-4ae5-9a39-ea55e634e36b"
 FerriteShells = "39bd9e63-70f9-4eb3-975d-f599ce62130a"
 GLMakie = "e9467ef8-e4e7-5192-8a1a-b1aee30e663a"
 GeometryBasics = "5c1252a2-5f33-56bf-86c9-59e7332b4326"
+InterfaceAdvection = "7ddc8b3f-1127-48ac-9ed0-0fbc5309d9af"
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 LoggingExtras = "e6f89c97-d47a-5376-807f-9c37f3926c36"
@@ -20,5 +21,6 @@ WriteVTK = "64499a7a-5c06-52f2-abe2-ccb03c286192"
 BiotSavartBCs = {path = "/home/marin/Workspace/BiotSavartBCs.jl"}
 CoupledSimulations = {path = "/home/marin/Workspace/CoupledSimulations.jl"}
 FerriteShells = {path = "/home/marin/Workspace/FerriteShells.jl"}
+InterfaceAdvection = {path = "/home/marin/Workspace/InterfaceAdvection.jl"}
 WaterLily = {path = "/home/marin/Workspace/WaterLily.jl"}
 WaterLilyMeshBodies = {path = "/home/marin/Workspace/WaterLilyMeshBodies.jl/"}

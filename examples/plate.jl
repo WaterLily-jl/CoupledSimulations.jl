@@ -1,0 +1,265 @@
+using WaterLily,LinearAlgebra
+using WaterLilyMeshBodies,Ferrite,CoupledSimulations
+using JLD2,CUDA,StaticArrays
+using GLMakie,GeometryBasics
+
+# A thick plate of 20-node hexes standing on the floor: thk along the flow (x), W across it and
+# H high. The first element layer is buried zb below the floor and clamped, so the BDIM kernel
+# sees no gap under the root.
+function make_plate_grid(; thk, W, H, nt=2, nw=8, nh=8, zb=2.0)
+    grid = generate_grid(SerendipityQuadraticHexahedron, (nt,nw,nh+1), Ferrite.Vec{3}((0.0,-W/2,0.0)), Ferrite.Vec{3}((thk,W/2,nh+1.0)))
+    transform_coordinates!(grid, x -> Ferrite.Vec{3}((x[1], x[2], x[3] < 1 ? zb*(x[3]-1) : (x[3]-1)*H/nh)))
+    addnodeset!(grid, "clamped", x -> x[3] ≤ 1e-8)
+    addnodeset!(grid, "tip", x -> x[3] ≥ H-1e-8)
+    return grid
+end
+
+# compressible Neo-Hookean, which is linear elastic with (E,ν) at small strain
+function neo_hookean(E, ν)
+    μ, λ = E/(2(1+ν)), E*ν/((1+ν)*(1-2ν))
+    F -> (J = det(F); μ/2*(tr(tdot(F))-3) - μ*log(J) + λ/2*log(J)^2)
+end
+
+function make_solid(; E, ν, ρ, T, kw...)
+    grid = make_plate_grid(; kw...)
+
+    # interpolation space and quadrature rule
+    ip = Serendipity{RefHexahedron,2}()^3
+    qr = QuadratureRule{RefHexahedron}(3)
+    cv = CellValues(T, qr, ip, Serendipity{RefHexahedron,2}())
+
+    # degrees of freedom
+    dh = DofHandler(grid)
+    add!(dh, :u, ip)
+    close!(dh)
+
+    # the buried root is clamped
+    dbc = ConstraintHandler(dh)
+    add!(dbc, Dirichlet(:u, getnodeset(grid,"clamped"), x->zero(x), [1,2,3]))
+    close!(dbc)
+
+    # allocate and assemble the mass matrix
+    M = allocate_matrix(Ferrite.SparseMatrixCSC{T,Int}, dh)
+    n_e = ndofs_per_cell(dh)
+    me = zeros(T, n_e, n_e)
+    asm = start_assemble(M)
+    for cell in CellIterator(dh)
+        fill!(me, 0); reinit!(cv, cell)
+        for q in 1:getnquadpoints(cv)
+            dΩ = getdetJdV(cv, q)
+            for i in 1:n_e, j in 1:n_e
+                me[i,j] += ρ*(shape_value(cv,q,i)⋅shape_value(cv,q,j))*dΩ
+            end
+        end
+        assemble!(asm, celldofs(cell), me)
+    end
+    n = ndofs(dh)
+    d,v,a = zeros(T,n), zeros(T,n), zeros(T,n)
+    (u=(d,v,a), dh=dh, grid=grid, ψ=neo_hookean(E,ν), cv=cv, dbc=dbc, M=M,
+     K=allocate_matrix(Ferrite.SparseMatrixCSC{T,Int}, dh), Kt=allocate_matrix(Ferrite.SparseMatrixCSC{T,Int}, dh),
+     Fint=zeros(T,n), Fn=zeros(T,n))
+end
+
+# element tangent and internal force of the hyperelastic energy ψ(F), as matrix products on
+# the shape gradients flattened into the columns of G (9×n_e): ke = ∫ Gᵀ ∂P/∂F G, re = ∫ Gᵀ P
+function solid_element!(ke, re, G, AG, cv, u_e, ψ)
+    for q in 1:getnquadpoints(cv)
+        dΩ = getdetJdV(cv, q)
+        ∂P∂F, P = hessian(ψ, one(Tensor{2,3,eltype(re)}) + function_gradient(cv, q, u_e), :all)
+        for i in eachindex(re)
+            G[:,i] .= shape_gradient(cv, q, i).data
+        end
+        A = SMatrix{9,9}(∂P∂F.data)
+        mul!(AG, A, G); mul!(ke, G', AG, dΩ, 1)
+        mul!(re, G', SVector{9}(P.data), dΩ, 1)
+    end
+end
+function solid_element!(re, G, cv, u_e, ψ)
+    for q in 1:getnquadpoints(cv)
+        dΩ = getdetJdV(cv, q)
+        P = Tensors.gradient(ψ, one(Tensor{2,3,eltype(re)}) + function_gradient(cv, q, u_e))
+        for i in eachindex(re)
+            G[:,i] .= shape_gradient(cv, q, i).data
+        end
+        mul!(re, G', SVector{9}(P.data), dΩ, 1)
+    end
+end
+
+function assemble_solid!(K, F, d, dh, cv, ψ)
+    T = eltype(K)
+    n_e = ndofs_per_cell(dh)
+    ke, re, G, AG = zeros(T,n_e,n_e), zeros(T,n_e), zeros(T,9,n_e), zeros(T,9,n_e)
+    fill!(F,0); assembler = start_assemble(K,F)
+    for cell in CellIterator(dh)
+        fill!(ke,0); fill!(re,0); reinit!(cv,cell)
+        solid_element!(ke, re, G, AG, cv, d[celldofs(cell)], ψ)
+        assemble!(assembler, celldofs(cell), ke, re)
+    end
+end
+# the internal force alone
+function assemble_solid!(F, d, dh, cv, ψ)
+    n_e = ndofs_per_cell(dh)
+    re, G = zeros(eltype(F),n_e), zeros(eltype(F),9,n_e)
+    fill!(F,0)
+    for cell in CellIterator(dh)
+        fill!(re,0); reinit!(cv,cell)
+        solid_element!(re, G, cv, d[celldofs(cell)], ψ)
+        assemble!(F, celldofs(cell), re)
+    end
+end
+
+# the inflow is ramped up smoothly from rest over t_ramp
+ramp(U,t_ramp) = (i,x,t) -> i==1 ? U*(t<t_ramp ? (1-cos(π*t/t_ramp))/2 : one(t)) : zero(t)
+
+import WaterLily: sim_step!
+# structural half of the partition: one HHT-α step, by modified Newton on the displacement,
+# the tangent of the step's first sub-iteration is factored into `hht` and reused, and
+# refactored where we are if Newton stalls
+function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
+    (; u, dh, cv, ψ, dbc, M, K, Kt, Fint, Fn) = sim.struc
+    d,v,a = u
+    fsi.f_ext[fsi.node_dofs] .= sim.forces
+    T = eltype(d)
+    α = T(α); β,γ = T((1-α)^2/4), T(0.5-α)
+    dn,vn,an = copy(d), copy(v), copy(a)
+    if isnothing(hht[])
+        assemble_solid!(K, Fn, dn, dh, cv, ψ)
+        Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*K.nzval # M, K and Kt share the dh sparsity
+        Ferrite.apply!(Kt, dbc) # apply! is ambiguous with WaterLily
+        hht[] = lu(Kt)
+    end
+    Fint .= Fn
+    R0 = zero(T); Rp = T(Inf); converged = false
+    for it in 1:maxiter
+        it > 1 && assemble_solid!(Fint, d, dh, cv, ψ)
+        aⁿ = (d .- dn .- Δt.*vn .- Δt^2*(T(0.5)-β).*an) ./ (β*Δt^2)
+        R = M*aⁿ .+ (1+α).*Fint .- α.*Fn .- fsi.f_ext
+        apply_zero!(R, dbc)
+        it == 1 && (R0 = norm(R))
+        if norm(R) < max(tol, tol*R0)
+            converged = true; break
+        end
+        if norm(R) > Rp/2
+            assemble_solid!(K, Fint, d, dh, cv, ψ)
+            Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*K.nzval
+            Ferrite.apply!(Kt, dbc)
+            hht[] = lu(Kt); fsi.refactor[] += 1
+        end
+        Rp = norm(R)
+        Δd = -(hht[] \ R)
+        apply_zero!(Δd, dbc)
+        d .+= Δd
+    end
+    converged || @warn "HHT Newton did not converge" R0 maxiter
+    a .= (d .- dn .- Δt.*vn .- Δt^2*(T(0.5)-β).*an) ./ (β*Δt^2)
+    v .= vn .+ Δt.*((1-γ).*an .+ γ.*a)
+    sim.pnts .= d[fsi.node_dofs]
+end
+
+# The pressure inside the plate is unconstrained and drifts, so we wipe it before sampling
+function wipe_interior_p!(sim)
+    measure_sdf!(sim.flow.σ,sim.body,sum(sim.flow.Δt);fastd²=16)
+    @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
+end
+
+function fluid!(sim,fsi,δt)
+    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.solid_pts(sim.pnts),δt)
+    sim_step!(sim;remeasure=true)
+    wipe_interior_p!(sim)
+    interface_forces!(sim,fsi.sf,fsi.grid,fsi.entities)
+end
+
+function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rtol=3e-1,
+                   maxiter=25,reuse=true,Δt_max=0.5)
+    hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
+    nit = CoupledSimulations.sim_step!(sim,(s,δt)->structure!(s,fsi,δt,hht),(s,δt)->fluid!(s,fsi,δt);
+                                       atol,ftol,rtol,maxiter,reuse)
+    sim.flow.Δt[end] = min(sim.flow.Δt[end],Δt_max) # the CFL limit is loose while the inflow is slow
+    return nit
+end
+
+# The plate is L wide, L high and L/8 thick, its front face 1.5L downstream of the inlet in a
+# 5L x 3L x 2L domain, all faces but the inlet and outlet are slip walls. E comes from a target
+# tip deflection δ/thk, through cantilever beam theory δ = 3qH⁴/(2E·thk³) with q = ½ρU²Cd and Cd ≈ 2,
+# so E/ρf·U² is independent of L
+function make_sim(L=32; δ=1.0, ρs=2.5, ν=0.3, U=1.0, ρf=1.0, Re=1000, t_ramp=2.0,
+                  relax=0.5, maxCol=8, Ts=Float64, T=Float32, backend=Array, kw...)
+
+    println("Using backend: ",backend,", flow eltype: ",T,", structure eltype: ",Ts)
+    thk, W, H = L/8, L, L
+    q = ρf*U^2; E = 3q*H^4/(2δ*thk^4)
+    struc = make_solid(; E, ν, ρ=ρs, T=Ts, thk, W, H, zb=2.0, kw...)
+    grid,dh = struc.grid,struc.dh
+    nn = getnnodes(grid)
+    node_dofs = WaterLilyMeshBodies.nodal_dofs(dh)
+    # first bending mode of the clamped beam, in vacuum
+    f₁ = 1.875^2/(2π*H^2)*sqrt(E*thk^2/(12ρs))
+    println("  L = ",L," cells   ",getncells(grid)," hex20 cells   ",nn," nodes   E/ρf·U² = ",
+            round(E/(ρf*U^2),sigdigits=4),"   ρs/ρf = ",ρs,"   f₁·L/U = ",round(f₁*L/U,sigdigits=3))
+
+    dims = (5L,3L,2L)
+    faces = WaterLilyMeshBodies.wetfaces(grid) |> backend
+    X0 = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[1.5L,1.5L,0]
+    solid_pts(disp) = backend(X0 .+ T.(disp))
+    plate = MeshBody(grid; map=(x,t)->x, boundary=true, size=dims, scale=T(1), mem=backend)
+    plate = WaterLilyMeshBodies.update!(plate,faces,solid_pts(zeros(Ts,3,nn)),0)
+    # the flood-fill cache is seeded where the grid was built, at the origin, and its warm start
+    # never un-reaches a cell, so the core of the plate would stay outside: reseed it in place
+    t₀, map = zero(T), plate.map
+    WaterLilyMeshBodies.outside!(plate.cache[2], plate.bvh, x->map(x,t₀))
+
+    sim = CoupledSimulation(dims,ramp(T(U),T(t_ramp)),L; struc, body=plate,
+                            U=T(U), ν=T(U*L/Re), T, mem=backend, relax=T(relax), maxCol, Nint=nn)
+
+    fsi = (; node_dofs, faces, solid_pts, sf=SurfaceForces(plate), grid,
+             entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)),
+             refactor=Ref(0), tip=collect(getnodeset(grid,"tip")), thk, W, H)
+    return sim, fsi
+end
+
+# mean streamwise deflection of the top edge over the thickness
+tip(sim,fsi) = sum(sim.struc.u[1][fsi.node_dofs[1,fsi.tip]])/length(fsi.tip)/fsi.thk
+# drag coefficient on U and the frontal area
+Cd(sim,fsi) = 2sum(@view sim.forces[1,:])/(sim.U^2*fsi.W*fsi.H)
+
+function ω_LU!(buf,a)
+    @inside a.flow.σ[I] = WaterLily.ω_mag(I,a.flow.u)*a.L/a.U
+    copyto!(buf,@view a.flow.σ[inside(a.flow.σ)])
+end
+
+function body_mesh(body)
+    tris = Array(body.mesh)
+    GeometryBasics.Mesh([Point3f(t[:,j]) for t in tris for j in 1:3],
+                        [TriangleFace(3i-2,3i-1,3i) for i in eachindex(tris)])
+end
+
+# the plate height in cells sets the whole resolution
+L = 64
+sim,fsi = make_sim(L;backend=CuArray)
+coupling_logger("plate")
+
+GLMakie.activate!(visible=false)
+fig = Figure(size=(1200,700),figure_padding=10)
+_,ax = viz!(sim; fig, f=ω_LU!, verbose=false, body=false,
+            colormap=:linear_blue_95_50_c20_n256, colorrange=(3.0,30.0), algorithm=:mip,
+            hidedecorations=true, azimuth=-3π/4, elevation=π/6)
+solid = Observable(body_mesh(sim.body))
+mesh!(ax, solid; color=:white)
+
+video = "plate-L$L.mp4"
+t_end = 20.0
+data = NTuple{4,Float64}[]
+@time GLMakie.record(fig,video;framerate=30,compression=5) do io
+    for tᵢ in range(0,t_end;step=t_end/400)
+        while sim_time(sim) < tᵢ
+            nit = sim_step!(sim,fsi)
+            push!(data,(sim_time(sim),tip(sim,fsi),Cd(sim,fsi),nit))
+        end
+        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), ",
+                "tip/thk=$(round(tip(sim,fsi),digits=3)), Cd=$(round(Cd(sim,fsi),digits=3)), refactors=$(fsi.refactor[])")
+        viz_step!(fig,sim,sim_time(sim)); solid[] = body_mesh(sim.body)
+        GLMakie.recordframe!(io)
+    end
+end
+println("Video saved to ",abspath(video))
+jldsave("plate-L$L.jld2"; t=getindex.(data,1), tip=getindex.(data,2), Cd=getindex.(data,3), nit=getindex.(data,4))
