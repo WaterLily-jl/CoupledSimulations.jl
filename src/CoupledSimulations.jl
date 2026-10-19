@@ -87,12 +87,30 @@ store_body(body::WaterLily.SetBody) = (store_body(body.a), store_body(body.b))
 revert_body(body::WaterLily.SetBody, stored) = WaterLily.SetBody(body.op, revert_body(body.a,stored[1]), revert_body(body.b,stored[2]))
 
 """
-    CoupledSimulation()
+    store_flow(sim::AbstractSimulation)
+    store_flow!(stored, sim::AbstractSimulation)
+    revert_flow!(sim::AbstractSimulation, stored)
 
-A struct to hold the coupled simulation of a fluid-structure interaction problem.
+Checkpoint/restore the flow state a simulation carries beyond `flow.u` and `flow.p`, which
+[`store!`](@ref) handles for every simulation. `store_flow` allocates the storage once, at
+construction. The generic fallback has nothing to store; a two-phase simulation keeps its
+volume fraction here, see the InterfaceAdvection extension.
 """
-mutable struct CoupledSimulation <: AbstractSimulation
-    sim :: Simulation
+store_flow(::AbstractSimulation) = nothing
+store_flow!(::Nothing, ::AbstractSimulation) = nothing
+revert_flow!(::AbstractSimulation, ::Nothing) = nothing
+
+"""
+    CoupledSimulation(sim::AbstractSimulation; struc, QuasiNewton=true, relax=0.1, maxCol=10, Nint=100, Tc)
+    CoupledSimulation((WaterLily.Simulation inputs)...; struc, mem=Array, kwargs...)
+
+A struct to hold the coupled simulation of a fluid-structure interaction problem. The flow is
+any `AbstractSimulation` with a `flow`, `pois` and `body`, eg. a `BiotSimulation` or a
+`TwoPhaseSimulation`, and its own `sim_step!` advances it. The second form builds a plain
+`WaterLily.Simulation` from the same inputs.
+"""
+mutable struct CoupledSimulation{S<:AbstractSimulation} <: AbstractSimulation
+    sim :: S
     struc # :: AbstractFEOperator
     cpl :: AbstractCoupling
     # coupling variables
@@ -101,14 +119,14 @@ mutable struct CoupledSimulation <: AbstractSimulation
     # storage for iterations
     uˢ :: AbstractArray
     pˢ :: AbstractArray
+    fˢ # extra flow state from `store_flow`, eg. a volume fraction
+    nˢ :: NTuple{2,Int} # lengths of the Δt and Poisson histories
     dˢ :: AbstractArray
     vˢ :: AbstractArray
     aˢ :: AbstractArray
     bˢ # checkpointed body state; type depends on the `AbstractBody` subtype
-    function CoupledSimulation(args...; struc, QuasiNewton=true, mem=Array, relax=0.1f0, maxCol=10,
-                               Nint=100, Tc=eltype(struc.u[1]), kwargs...)
-        # WaterLily simulation
-        sim = Simulation(args...; mem, kwargs...)
+    function CoupledSimulation(sim::AbstractSimulation; struc, QuasiNewton=true, relax=0.1f0, maxCol=10,
+                               Nint=100, Tc=eltype(struc.u[1]))
         # storage arrays for iterations, mem is sorted
         uˢ, pˢ = zero(sim.flow.u), zero(sim.flow.p)
         # Interface and checkpoint data carry the STRUCTURE's precision, not the flow's. They
@@ -132,13 +150,20 @@ mutable struct CoupledSimulation <: AbstractSimulation
         # caller match it by hand.
         cpl = QuasiNewton ? IQNCoupling(pnts,force;relax=Tc(relax),maxCol) :
                             Relaxation(pnts,force;relax=Tc(relax))
-        new(sim,struc,cpl,force,pnts,uˢ,pˢ,dˢ,vˢ,aˢ,nothing)
+        new{typeof(sim)}(sim,struc,cpl,force,pnts,uˢ,pˢ,store_flow(sim),(0,0),dˢ,vˢ,aˢ,nothing)
     end
 end
-# overload properties
-import WaterLily: sim_step!
-Base.getproperty(f::CoupledSimulation, s::Symbol) = s in propertynames(f) ? getfield(f, s) : getfield(f.sim, s)
+CoupledSimulation(args...; struc, QuasiNewton=true, mem=Array, relax=0.1f0, maxCol=10, Nint=100,
+                  Tc=eltype(struc.u[1]), kwargs...) =
+    CoupledSimulation(Simulation(args...; mem, kwargs...); struc, QuasiNewton, relax, maxCol, Nint, Tc)
+# overload properties, through the wrapped simulation's own, which may forward again
+import WaterLily: sim_step!, measure!, sim_info
+Base.getproperty(f::CoupledSimulation, s::Symbol) = s in fieldnames(typeof(f)) ? getfield(f, s) : getproperty(f.sim, s)
 Base.setproperty!(f::CoupledSimulation, s::Symbol, v) = s === :body ? (f.sim.body = v) : setfield!(f, s, v)
+# a flow step is the wrapped simulation's, which need not be WaterLily's `mom_step!`
+sim_step!(sim::CoupledSimulation; kwargs...) = sim_step!(sim.sim; kwargs...)
+measure!(sim::CoupledSimulation, args...) = measure!(sim.sim, args...)
+sim_info(sim::CoupledSimulation) = sim_info(sim.sim)
 
 """
     interface_forces!(sim::CoupledSimulation, args...; kwargs...)
@@ -160,6 +185,8 @@ Checkpoints that state of a coupled simulation for implicit coupling.
 function store!(sim::CoupledSimulation)
     sim.uˢ .= sim.flow.u
     sim.pˢ .= sim.flow.p
+    store_flow!(sim.fˢ, sim.sim)
+    sim.nˢ = (length(sim.flow.Δt), length(pois_n(sim.pois)))
     sim.dˢ .= sim.struc.u[1]
     sim.vˢ .= sim.struc.u[2]
     sim.aˢ .= sim.struc.u[3]
@@ -177,9 +204,11 @@ Reverts to the previous state of a coupled simulation for implicit coupling.
 function revert!(sim::CoupledSimulation)
     sim.flow.u .= sim.uˢ
     sim.flow.p .= sim.pˢ
-    pop!(sim.flow.Δt)
-    # pop the two solves `mom_step!` logged, wherever this solver keeps its history
-    n = pois_n(sim.pois); pop!(n); pop!(n)
+    revert_flow!(sim.sim, sim.fˢ)
+    # drop the Δt and the solves the step logged, wherever this solver keeps its history: not
+    # every flow step logs two (`MPFMomStep!` logs none)
+    resize!(sim.flow.Δt, sim.nˢ[1])
+    resize!(pois_n(sim.pois), sim.nˢ[2])
     sim.struc.u[1] .= sim.dˢ
     sim.struc.u[2] .= sim.vˢ
     sim.struc.u[3] .= sim.aˢ
@@ -248,6 +277,6 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0
         revert!(sim)
     end
 end
-export CoupledSimulation,store!,revert!,sim_step!,reset_window!,new_window!,pois_n
+export CoupledSimulation,store!,revert!,store_flow,store_flow!,revert_flow!,sim_step!,reset_window!,new_window!,pois_n
 
 end

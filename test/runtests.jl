@@ -360,3 +360,30 @@ end
     @test second <= first
     @test sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30, reuse=false) < 30
 end
+
+# InterfaceAdvection is not registered, so this only runs where it is installed
+if !isnothing(Base.find_package("InterfaceAdvection"))
+    import InterfaceAdvection
+    @testset "TwoPhaseSimulation" begin
+        @test Base.get_extension(CoupledSimulations, :InterfaceAdvectionExt) isa Module
+        struc = (u=(zeros(2,4),zeros(2,4),zeros(2,4)),)
+        box = AutoBody((x,t)->maximum(abs.(x .- (40f0,8f0)) .- (2f0,6f0)))
+        mk() = CoupledSimulation(InterfaceAdvection.TwoPhaseSimulation((64,32),(0f0,0f0),16f0; body=box,
+                 g=(i,x,t)->i==2 ? -1f0/16 : 0f0, InterfaceSDF=x->max(x[1]-16,x[2]-24), perdir=()); struc, Nint=4)
+        sim = mk()
+        @test sim.sim isa InterfaceAdvection.TwoPhaseSimulation
+        @test sim.intf === sim.sim.intf     # forwarded through both wrappers
+        sim_step!(sim; remeasure=true)      # the two-phase step, not WaterLily's `mom_step!`
+        @test any(f -> 0 < f < 1, sim.intf.f)
+
+        # a step, reverted and repeated, must reproduce the same step exactly: the volume
+        # fraction is the only two-phase state that survives a step
+        ref = mk(); sim_step!(ref; remeasure=true); sim_step!(ref; remeasure=true)
+        store!(sim); nΔt, nn = length(sim.flow.Δt), length(pois_n(sim.pois))
+        sim_step!(sim; remeasure=true); sim.intf.f .= 0.5f0
+        revert!(sim)
+        @test length(sim.flow.Δt) == nΔt && length(pois_n(sim.pois)) == nn
+        sim_step!(sim; remeasure=true)
+        @test sim.intf.f == ref.intf.f && sim.flow.u == ref.flow.u && sim.flow.p == ref.flow.p
+    end
+end
