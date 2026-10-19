@@ -6,9 +6,11 @@ using GLMakie,GeometryBasics
 
 # A flat circular canopy of radius R with n_rings concentric rings of zero-width arc cuts,
 # from KirigamiParachute.jl. Built in the (y,z) plane so its normal is the fall axis x, Q9.
-# The uncut hub r < 0.6r_inner is the payload attachment.
+# The uncut hub r < 0.6r_inner is the payload attachment. Recombination can leave a few
+# triangles on fine meshes, `subdivide` splits every element into quads instead, at size 2h
+# so the result is still ~h.
 function make_kirigami_grid(; R, n_rings=6, n_cuts_per_ring=4, ligament_angle=0.15,
-                            r_inner=0.20, r_outer=1.0, h=0.05, stagger=true)
+                            r_inner=0.20, r_outer=1.0, h=0.05, stagger=true, subdivide=false)
     pitch = 2π/n_cuts_per_ring
     @assert ligament_angle < pitch "ligament_angle ($ligament_angle) must be < pitch ($pitch)"
     gmsh.initialize()
@@ -16,8 +18,9 @@ function make_kirigami_grid(; R, n_rings=6, n_cuts_per_ring=4, ligament_angle=0.
     gmsh.option.setNumber("Mesh.SecondOrderIncomplete", 0)
     gmsh.option.setNumber("Mesh.Algorithm", 8)
     gmsh.option.setNumber("Mesh.RecombinationAlgorithm", 1)
-    gmsh.option.setNumber("Mesh.MeshSizeMin", h)
-    gmsh.option.setNumber("Mesh.MeshSizeMax", h)
+    subdivide && gmsh.option.setNumber("Mesh.SubdivisionAlgorithm", 1)
+    gmsh.option.setNumber("Mesh.MeshSizeMin", subdivide ? 2h : h)
+    gmsh.option.setNumber("Mesh.MeshSizeMax", subdivide ? 2h : h)
     gmsh.model.add("kirigami")
     occ = gmsh.model.occ
     disk = occ.addDisk(0.0, 0.0, 0.0, 1.0, 1.0)
@@ -50,7 +53,7 @@ function make_kirigami_grid(; R, n_rings=6, n_cuts_per_ring=4, ligament_angle=0.
     gmsh.plugin.setNumber("Crack", "PhysicalGroup", cut_pg)
     gmsh.plugin.run("Crack")
     etypes, _ = gmsh.model.mesh.getElements(2)
-    @assert all(t -> t in (10, 16), etypes) "non-quad elements present: $etypes (10=Q9, 16=Q8)"
+    @assert all(t -> t in (10, 16), etypes) "non-quad elements present: $etypes (10=Q9, 16=Q8), try subdivide=true"
     grid2D = togrid()
     gmsh.finalize()
     # a cut on the rim (r_outer=1) has nothing to split, and Crack leaves its nodes in no cell
@@ -267,7 +270,7 @@ function body_mesh(body)
 end
 
 # the canopy radius in cells sets the whole resolution
-R = 32
+R = 80
 sim,fsi = make_sim(R;backend=CuArray)
 coupling_logger("kirigami")
 
