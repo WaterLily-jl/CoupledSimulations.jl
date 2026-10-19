@@ -9,27 +9,29 @@ struct Relaxation{T,Vf<:AbstractArray{T}} <: AbstractCoupling
     x :: Vf   # vector of coupling variable
     r :: Vf   # vector of rediuals
     subs :: Tuple # indices
+    r₀ :: Base.RefValue{T} # residual this time window started from, for `rtol`
     function Relaxation(z::AbstractVector{T};relax=0.5,subs=(),mem=Array) where T
         N = length(z)
         x⁰,r = zeros(T,N) |> mem, zeros(T,N) |> mem
-        new{T,typeof(x⁰)}(relax,x⁰,r,subs)
+        new{T,typeof(x⁰)}(relax,x⁰,r,subs,Ref(zero(T)))
     end
 end
 function Relaxation(primary::AbstractArray{T},secondary::AbstractArray{T};
                     relax::T=0.5,mem=Array,maxCol=nothing) where T
-    n₁,m₁=size(primary); n₂,m₂=size(secondary); N = m₁*n₁+m₂*n₂
-    subs = (1:m₁, m₁+1:2*m₁, 2*m₁+1:n₁*m₁, n₁*m₁+1:n₁*m₁+m₂, n₁*m₁+m₂+1:n₁*m₁+2*m₂, n₁*m₁+2*m₂+1:N) ###
-    x = zeros(N)
+    Na,Nb = length(primary),length(secondary)
+    subs = (1:Na, Na+1:Na+Nb)
+    x = zeros(T,Na+Nb)
     concatenate!(x,primary,secondary,subs)
     Relaxation(x;relax,subs,mem)
 end
-function update!(cp::Relaxation{T}, xᵏ; atol=10eps(T), kwargs...) where T
-    # check convergence
-    r₂ = res(cp.x, xᵏ); converged = r₂<atol
-    println(" r₂: $r₂ converged: : $converged")
+function update!(cp::Relaxation{T}, xᵏ; atol=10eps(T), ftol=zero(T), rtol=zero(T), kwargs...) where T
+    # check convergence; the floor is `ftol` or `rtol`·(this window's first residual)
+    rmin = window_floor!(cp, xᵏ, ftol, rtol); converged = isconverged(cp.x, xᵏ, atol, rmin)
+    @cplog ", $(res(cp.x, xᵏ)), $(resnorm(cp.x, xᵏ)), $rmin, $converged\n"
     converged && return true
     # store variable and residual
     cp.r .= xᵏ .- cp.x
     # relaxation updates
-    xᵏ .= cp.x .+ cp.ω.*cp.r; cp.x .= xᵏ;
+    xᵏ .= cp.x .+ cp.ω.*cp.r; cp.x .= xᵏ
+    return false # NOT the implicit `cp.x`: callers dispatch on a Bool, see `sim_step!`
 end
