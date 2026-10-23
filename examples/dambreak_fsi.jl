@@ -115,13 +115,15 @@ import WaterLily: sim_step!
 function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
     (; u, dh, cv, ψ, dbc, M, K, Kt, Fint, Fn) = sim.struc
     d,v,a = u
+    isnothing(hht[]) && (fsi.f_n .= fsi.f_ext; fsi.d_n .= d) # the load and position the step starts from
     fsi.f_ext[fsi.node_dofs] .= sim.forces
     T = eltype(d)
     α = T(α); β,γ = T((1-α)^2/4), T(0.5-α)
     dn,vn,an = copy(d), copy(v), copy(a)
+    b = T(fsi.βK) # stiffness-proportional damping C = bK₀, K₀ the stiffness at rest
     if isnothing(hht[])
         assemble_solid!(K, Fn, dn, dh, cv, ψ)
-        Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*K.nzval # M, K and Kt share the dh sparsity
+        Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*(K.nzval .+ b*γ/(β*Δt).*fsi.K0.nzval) # M, K and Kt share the dh sparsity
         Ferrite.apply!(Kt, dbc) # apply! is ambiguous with WaterLily
         hht[] = lu(Kt)
     end
@@ -130,7 +132,9 @@ function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
     for it in 1:maxiter
         it > 1 && assemble_solid!(Fint, d, dh, cv, ψ)
         aⁿ = (d .- dn .- Δt.*vn .- Δt^2*(T(0.5)-β).*an) ./ (β*Δt^2)
-        R = M*aⁿ .+ (1+α).*Fint .- α.*Fn .- fsi.f_ext
+        vⁿ = vn .+ Δt.*((1-γ).*an .+ γ.*aⁿ)
+        w = (1+α).*vⁿ .- α.*vn # the damping force is weighted as Fint
+        R = M*aⁿ .+ b.*(fsi.K0*w) .+ (1+α).*(Fint .- fsi.f_ext) .- α.*(Fn .- fsi.f_n) # load weighted as Fint
         apply_zero!(R, dbc)
         it == 1 && (R0 = norm(R))
         if norm(R) < max(tol, tol*R0)
@@ -138,7 +142,7 @@ function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
         end
         if norm(R) > Rp/2
             assemble_solid!(K, Fint, d, dh, cv, ψ)
-            Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*K.nzval
+            Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*(K.nzval .+ b*γ/(β*Δt).*fsi.K0.nzval)
             Ferrite.apply!(Kt, dbc)
             hht[] = lu(Kt); fsi.refactor[] += 1
         end
@@ -159,10 +163,11 @@ function wipe_interior_p!(sim)
     @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
 end
 
-# the body moves with the structure's own HHT velocity, at the same time level as its position,
-# not the position differenced over the flow step
+# the body moves with its position differenced over the flow step, consistent with the
+# measure at tⁿ⁺¹, not the structure's own HHT velocity
+wall_vel(sim,fsi,δt) = (sim.pnts .- fsi.d_n[fsi.node_dofs])./eltype(sim.pnts)(δt)
 function fluid!(sim,fsi,δt)
-    v = sim.struc.u[2][fsi.node_dofs]
+    v = wall_vel(sim,fsi,δt)
     sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.solid_pts(sim.pnts),fsi.solid_vel(v))
     sim_step!(sim;remeasure=true)
     wipe_interior_p!(sim)
@@ -182,7 +187,9 @@ end
 # two-phase (cVOF, InterfaceAdvection) with the pressure in units of ρ_water. E is set by beam
 # theory for a tip deflection δ under q = ρU², whose load ρU²L² is close to the dam-break peak.
 # A plate thinner than ~8 cells is all BDIM band and leaks, so thk is in cells.
-function make_sim(L=32; thk=8, δ=L/8, ρs=2.5, ν=0.3, U=1.0, Re=1e4, λρ=1e-3, λμ=1e-2,
+# βK damps the element-scale modes of the solid mesh, which the flow can't resolve and the
+# coupling otherwise grows into a blow-up: ζ ≈ 0.1-0.2 at their ω ≈ 20-40, ~1e-3 for the bending.
+function make_sim(L=32; thk=8, δ=L/8, ρs=2.5, ν=0.3, βK=0.01, U=1.0, Re=1e4, λρ=1e-3, λμ=1e-2,
                   relax=0.5, maxCol=8, Ts=Float64, T=Float32, backend=Array, kw...)
 
     println("Using backend: ",backend,", flow eltype: ",T,", structure eltype: ",Ts)
@@ -192,6 +199,7 @@ function make_sim(L=32; thk=8, δ=L/8, ρs=2.5, ν=0.3, U=1.0, Re=1e4, λρ=1e-3
     grid,dh = struc.grid,struc.dh
     nn = getnnodes(grid)
     node_dofs = WaterLilyMeshBodies.nodal_dofs(dh)
+    K0 = copy(struc.K); assemble_solid!(K0, copy(struc.Fint), zeros(Ts,ndofs(dh)), dh, struc.cv, struc.ψ)
     println("  L = ",L," cells   ",getncells(grid)," hex20 cells   ",nn," nodes   E/ρU² = ",
             round(E/U^2,sigdigits=4),"   ρs/ρ = ",ρs,"   thk = ",thk," cells")
 
@@ -200,12 +208,9 @@ function make_sim(L=32; thk=8, δ=L/8, ρs=2.5, ν=0.3, U=1.0, Re=1e4, λρ=1e-3
     X0 = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[4L,L,0]
     solid_pts(disp) = backend(X0 .+ T.(disp))
     solid_vel(vel) = backend(T.(vel))
-    plate = MeshBody(grid; map=(x,t)->x, boundary=true, size=dims, scale=T(1), mem=backend)
-    plate = WaterLilyMeshBodies.update!(plate,faces,solid_pts(zeros(Ts,3,nn)),0)
-    # the flood-fill cache is seeded where the grid was built, at the origin, and its warm start
-    # never un-reaches a cell, so the core of the plate would stay outside: reseed it in place
-    t₀, map = zero(T), plate.map
-    WaterLilyMeshBodies.outside!(plate.cache[2], plate.bvh, x->map(x,t₀))
+    plate = MeshBody(grid; map=(x,t)->x, boundary=true, scale=T(1), mem=backend)
+    # placed before the band is built, so its first (full) flood fill sees the plate in the tank
+    plate = NarrowBand(WaterLilyMeshBodies.update!(plate,faces,solid_pts(zeros(Ts,3,nn)),0), dims; mem=backend)
 
     g = T(U^2/L)
     gravity(i,x,t) = i==3 ? -g : zero(t)
@@ -214,9 +219,9 @@ function make_sim(L=32; thk=8, δ=L/8, ρs=2.5, ν=0.3, U=1.0, Re=1e4, λρ=1e-3
                               λμ=T(λμ), λρ=T(λρ), InterfaceSDF=column, body=plate, mem=backend, perdir=())
     sim = CoupledSimulation(flow; struc, relax=T(relax), maxCol, Nint=nn)
 
-    fsi = (; node_dofs, faces, solid_pts, solid_vel, sf=SurfaceForces(plate), grid,
-             entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)),
-             refactor=Ref(0), tip=collect(getnodeset(grid,"tip")), δ, W, H, L,
+    fsi = (; node_dofs, faces, solid_pts, solid_vel, sf=SurfaceForces(plate.body), grid,
+             entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)), f_n=zeros(Ts,ndofs(dh)), d_n=zeros(Ts,ndofs(dh)),
+             refactor=Ref(0), βK, K0, tip=collect(getnodeset(grid,"tip")), δ, W, H, L,
              V0=sum(flow.intf.f[inside(flow.intf.f)]))
     return sim, fsi
 end
@@ -247,7 +252,7 @@ solid_color(sim, fsi, faces) = (u = sim.struc.u[1][fsi.node_dofs]; Float32[u[1,n
 
 # the plate height in cells sets the whole resolution
 L = 32
-δ = L/80 # stiff, a softer plate (δ=L/8) runs away sooner during the backflow
+δ = L/8 # the flexible plate
 sim,fsi = make_sim(L;backend=CuArray,δ)
 coupling_logger("dambreak_fsi")
 
@@ -256,7 +261,7 @@ fig = Figure(size=(1600,700),figure_padding=10)
 ax = Axis3(fig[1,1]; aspect=:data, azimuth=-π/2-0.6, elevation=π/7, title="flow")
 viz!(sim; fig, ax, f=water!, verbose=false, body=false, algorithm=:iso, isovalue=0.5, isorange=0.1,
      colormap=[RGBf(0.35,0.55,0.8)], hidedecorations=true)
-solid = Observable(body_mesh(sim.body))
+solid = Observable(body_mesh(sim.body.body))
 mesh!(ax, solid; color=:white)
 
 # the free surface hides the plate, so it gets a panel of its own, its deflection scaled up to
@@ -275,9 +280,8 @@ linesegments!(ax2, [(i ≤ 4 ? (box[i],box[mod1(i+1,4)]) : i ≤ 8 ? (top[i-4],t
 Colorbar(fig[1,3]; colormap=:balance, limits=(-1,1), label="u_x/δ", height=Relative(0.6))
 colsize!(fig.layout, 1, Relative(0.62))
 
-# the coupled run breaks down during the backflow, at t≈5.6-6.3 whatever the plate, so stop before it
-video = "dambreak_fsi-L$L.mp4"
-t_end = 5.4
+video = "dambreak_fsi-soft-L$L.mp4"
+t_end = 8.0
 data = NTuple{5,Float64}[]
 @time GLMakie.record(fig,video;framerate=30,compression=5) do io
     for tᵢ in range(t_end/400,t_end;step=t_end/400)
@@ -294,11 +298,11 @@ data = NTuple{5,Float64}[]
                 "tip/δ=$(round(tip(sim,fsi),digits=3)), Fx=$(round(Fx(sim,fsi),digits=3)), ",
                 "ΔV/V0=$(round(dV(sim,fsi),sigdigits=2)), refactors=$(fsi.refactor[])")
         flush(stdout)
-        viz_step!(fig,sim,sim_time(sim)); solid[] = body_mesh(sim.body)
+        viz_step!(fig,sim,sim_time(sim)); solid[] = body_mesh(sim.body.body)
         smesh[] = solid_mesh(sim,fsi,faces,X;s); scolor[] = solid_color(sim,fsi,faces)
         GLMakie.recordframe!(io)
     end
 end
 println("Video saved to ",abspath(video))
-jldsave("dambreak_fsi-L$L.jld2"; t=getindex.(data,1), tip=getindex.(data,2), Fx=getindex.(data,3),
+jldsave("dambreak_fsi-soft-L$L.jld2"; t=getindex.(data,1), tip=getindex.(data,2), Fx=getindex.(data,3),
         dV=getindex.(data,4), nit=getindex.(data,5))

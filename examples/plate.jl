@@ -201,17 +201,14 @@ function make_sim(L=32; δ=1.0, ρs=2.5, ν=0.3, U=1.0, ρf=1.0, Re=1000, t_ramp
     faces = WaterLilyMeshBodies.wetfaces(grid) |> backend
     X0 = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[1.5L,1.5L,0]
     solid_pts(disp) = backend(X0 .+ T.(disp))
-    plate = MeshBody(grid; map=(x,t)->x, boundary=true, size=dims, scale=T(1), mem=backend)
-    plate = WaterLilyMeshBodies.update!(plate,faces,solid_pts(zeros(Ts,3,nn)),0)
-    # the flood-fill cache is seeded where the grid was built, at the origin, and its warm start
-    # never un-reaches a cell, so the core of the plate would stay outside: reseed it in place
-    t₀, map = zero(T), plate.map
-    WaterLilyMeshBodies.outside!(plate.cache[2], plate.bvh, x->map(x,t₀))
+    plate = MeshBody(grid; map=(x,t)->x, boundary=true, scale=T(1), mem=backend)
+    # placed before the band is built, so its first (full) flood fill sees the plate in the tank
+    plate = NarrowBand(WaterLilyMeshBodies.update!(plate,faces,solid_pts(zeros(Ts,3,nn)),0), dims; mem=backend)
 
     sim = CoupledSimulation(dims,ramp(T(U),T(t_ramp)),L; struc, body=plate,
                             U=T(U), ν=T(U*L/Re), T, mem=backend, relax=T(relax), maxCol, Nint=nn)
 
-    fsi = (; node_dofs, faces, solid_pts, sf=SurfaceForces(plate), grid,
+    fsi = (; node_dofs, faces, solid_pts, sf=SurfaceForces(plate.body), grid,
              entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)),
              refactor=Ref(0), tip=collect(getnodeset(grid,"tip")), thk, W, H)
     return sim, fsi
@@ -243,7 +240,7 @@ fig = Figure(size=(1200,700),figure_padding=10)
 _,ax = viz!(sim; fig, f=ω_LU!, verbose=false, body=false,
             colormap=:linear_blue_95_50_c20_n256, colorrange=(3.0,30.0), algorithm=:mip,
             hidedecorations=true, azimuth=-3π/4, elevation=π/6)
-solid = Observable(body_mesh(sim.body))
+solid = Observable(body_mesh(sim.body.body))
 mesh!(ax, solid; color=:white)
 
 video = "plate-L$L.mp4"
@@ -257,7 +254,7 @@ data = NTuple{4,Float64}[]
         end
         println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), ",
                 "tip/thk=$(round(tip(sim,fsi),digits=3)), Cd=$(round(Cd(sim,fsi),digits=3)), refactors=$(fsi.refactor[])")
-        viz_step!(fig,sim,sim_time(sim)); solid[] = body_mesh(sim.body)
+        viz_step!(fig,sim,sim_time(sim)); solid[] = body_mesh(sim.body.body)
         GLMakie.recordframe!(io)
     end
 end
