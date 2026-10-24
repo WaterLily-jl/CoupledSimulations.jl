@@ -274,9 +274,9 @@ mesh!(ax, solid; color=:white)
 # the free surface hides the plate, so it gets a panel of its own, its deflection scaled up to
 # read at the size of the soft plate's
 faces = Array(fsi.faces); X = reduce(hcat,[nd.x for nd in fsi.grid.nodes])
-s = round(Int, L/(8δ)); thk = maximum(X[1,:])
+s = max(1, round(Int, L/(8δ))); thk = maximum(X[1,:]); xr = max(L/2, s*δ)
 ax2 = Axis3(fig[1,2]; aspect=:data, azimuth=ax.azimuth[], elevation=ax.elevation[], title="solid, displacement ×$s",
-            limits=(-L/2, thk+L/2, -L/2-1, L/2+1, -2, L+2))
+            limits=(-xr, thk+xr, -L/2-1, L/2+1, -2, L+2))
 hidedecorations!(ax2); ax2.xspinesvisible = ax2.yspinesvisible = ax2.zspinesvisible = false
 smesh = Observable(solid_mesh(sim,fsi,faces,X;s)); scolor = Observable(solid_color(sim,fsi,faces))
 mesh!(ax2, smesh; color=scolor, colormap=:balance, colorrange=(-1,1))
