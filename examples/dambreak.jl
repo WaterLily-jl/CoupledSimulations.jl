@@ -19,12 +19,9 @@ function make_sim(L=32; Re=1e4, λρ=1e-3, λμ=1e-2, U=1.0, T=Float32, backend=
     grid = make_plate_grid(; thk=L/8, W=L, H=L)
     faces = WaterLilyMeshBodies.wetfaces(grid) |> backend
     X = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[4L,L,0]
-    plate = MeshBody(grid; map=(x,t)->x, boundary=true, size=dims, scale=T(1), mem=backend)
-    plate = WaterLilyMeshBodies.update!(plate,faces,backend(X),0)
-    # the flood-fill cache is seeded where the grid was built, at the origin, and its warm start
-    # never un-reaches a cell, so the core of the plate would stay outside: reseed it in place
-    t₀, map = zero(T), plate.map
-    WaterLilyMeshBodies.outside!(plate.cache[2], plate.bvh, x->map(x,t₀))
+    plate = MeshBody(grid; map=(x,t)->x, boundary=true, scale=T(1), mem=backend)
+    # placed before the band is built, so its first (full) flood fill sees the plate in the tank
+    plate = NarrowBand(WaterLilyMeshBodies.update!(plate,faces,backend(X),0), dims; mem=backend)
 
     g = T(U^2/L)
     gravity(i,x,t) = i==3 ? -g : zero(t)
@@ -36,7 +33,7 @@ function make_sim(L=32; Re=1e4, λρ=1e-3, λμ=1e-2, U=1.0, T=Float32, backend=
     measure_sdf!(sim.flow.σ, plate, zero(T); fastd²=16)
     inbody = sim.flow.σ .< -1
     println("  L = ",L,"   ",dims,"   interior cells beyond the kernel: ",sum(inbody))
-    return sim, (; sf=SurfaceForces(plate), inbody, V0=sum(sim.intf.f[inside(sim.intf.f)]), L)
+    return sim, (; sf=SurfaceForces(plate.body), inbody, V0=sum(sim.intf.f[inside(sim.intf.f)]), L)
 end
 
 # The pressure inside the plate is unconstrained and drifts, so we wipe it before sampling
@@ -72,7 +69,7 @@ GLMakie.activate!(visible=false)
 fig = Figure(size=(1200,700),figure_padding=10)
 _,ax = viz!(sim; fig, f=water!, verbose=false, body=false, algorithm=:iso, isovalue=0.5, isorange=0.1,
             colormap=[RGBf(0.35,0.55,0.8)], hidedecorations=true, azimuth=-π/2-0.6, elevation=π/7)
-mesh!(ax, body_mesh(sim.body); color=:white)
+mesh!(ax, body_mesh(sim.body.body); color=:white)
 
 video = "dambreak-L$L.mp4"
 t_end = 8.0

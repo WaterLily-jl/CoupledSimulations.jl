@@ -3,7 +3,7 @@ module WaterLilyMeshBodiesExt
 using CoupledSimulations
 import CoupledSimulations: store_body, revert_body, interface_forces!
 import WaterLilyMeshBodies
-import WaterLilyMeshBodies: MeshBody
+import WaterLilyMeshBodies: MeshBody, NarrowBand
 
 # `MeshBody.update!` mutates `.mesh`/`.velocity` in place, unlike `ParametricBody`'s
 # wholesale-replaced NURBS control points, so the generic `AbstractBody` fallback
@@ -15,6 +15,9 @@ function revert_body(body::MeshBody, stored)
     body.velocity .= velocity
     WaterLilyMeshBodies.update!(body,mesh,0) # restores mesh and rebuilds the BVH
 end
+# a `NarrowBand` keeps its band cache: the reverted body is within a step's motion of it
+store_body(body::NarrowBand) = store_body(body.body)
+revert_body(body::NarrowBand, stored) = WaterLilyMeshBodies.WaterLilyNarrowBand.rewrap(body, revert_body(body.body, stored))
 
 """
     interface_forces!(sim, sf::SurfaceForces, grid...; kwargs...)
@@ -31,5 +34,6 @@ function interface_forces!(body::MeshBody, sim, sf, grid...; kwargs...)
     # MINUS: surface_pressure! returns ∮p·n dA, the force on the fluid, not on the body
     sim.forces .= .-(isempty(grid) ? permutedims(F) : WaterLilyMeshBodies.facet_loads(grid[1], F, grid[2:end]...))
 end
+interface_forces!(body::NarrowBand, sim, sf, grid...; kwargs...) = interface_forces!(body.body, sim, sf, grid...; kwargs...)
 
 end
