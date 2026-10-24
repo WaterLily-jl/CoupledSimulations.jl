@@ -109,21 +109,26 @@ function assemble_solid!(F, d, dh, cv, ψ)
 end
 
 import WaterLily: sim_step!
-# structural half of the partition: one HHT-α step, by modified Newton on the displacement,
-# the tangent of the step's first sub-iteration is factored into `hht` and reused, and
-# refactored where we are if Newton stalls
-function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
+# structural half of the partition: one generalised-α step, by modified Newton on the
+# displacement, the tangent of the step's first sub-iteration is factored into `hht` and
+# reused, and refactored where we are if Newton stalls. The equation sits at tⁿ⁺¹⁻ᵅᶠ and the
+# flow's load is applied there as it comes: its pressure is a midpoint one, and with the wall
+# moving at vⁿ⁺¹ its added mass is -mₐ(vⁿ⁺¹-vⁿ)/Δt, the inertia M(aⁿ+aⁿ⁺¹)/2 of the αm=αf=1/2
+# (ρ∞=1) step. ρ∞=1 leaves the element-scale modes ringing under the backflow, ρ∞=0.8 damps them
+# and sits 0.06Δt from the load.
+function structure!(sim, fsi, Δt, hht; ρ∞=0.8, maxiter=25, tol=1e-6)
     (; u, dh, cv, ψ, dbc, M, K, Kt, Fint, Fn) = sim.struc
     d,v,a = u
-    isnothing(hht[]) && (fsi.f_n .= fsi.f_ext; fsi.d_n .= d) # the load and position the step starts from
+    isnothing(hht[]) && (fsi.d_n .= d) # the position the step starts from
     fsi.f_ext[fsi.node_dofs] .= sim.forces
     T = eltype(d)
-    α = T(α); β,γ = T((1-α)^2/4), T(0.5-α)
+    αm, αf = T((2ρ∞-1)/(ρ∞+1)), T(ρ∞/(ρ∞+1))
+    β,γ = T((1-αm+αf)^2/4), T(0.5-αm+αf)
     dn,vn,an = copy(d), copy(v), copy(a)
     b = T(fsi.βK) # stiffness-proportional damping C = bK₀, K₀ the stiffness at rest
     if isnothing(hht[])
         assemble_solid!(K, Fn, dn, dh, cv, ψ)
-        Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*(K.nzval .+ b*γ/(β*Δt).*fsi.K0.nzval) # M, K and Kt share the dh sparsity
+        Kt.nzval .= (1-αm).*M.nzval./(β*Δt^2) .+ (1-αf).*(K.nzval .+ b*γ/(β*Δt).*fsi.K0.nzval) # M, K and Kt share the dh sparsity
         Ferrite.apply!(Kt, dbc) # apply! is ambiguous with WaterLily
         hht[] = lu(Kt)
     end
@@ -133,8 +138,7 @@ function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
         it > 1 && assemble_solid!(Fint, d, dh, cv, ψ)
         aⁿ = (d .- dn .- Δt.*vn .- Δt^2*(T(0.5)-β).*an) ./ (β*Δt^2)
         vⁿ = vn .+ Δt.*((1-γ).*an .+ γ.*aⁿ)
-        w = (1+α).*vⁿ .- α.*vn # the damping force is weighted as Fint
-        R = M*aⁿ .+ b.*(fsi.K0*w) .+ (1+α).*(Fint .- fsi.f_ext) .- α.*(Fn .- fsi.f_n) # load weighted as Fint
+        R = M*((1-αm).*aⁿ .+ αm.*an) .+ b.*(fsi.K0*((1-αf).*vⁿ .+ αf.*vn)) .+ (1-αf).*Fint .+ αf.*Fn .- fsi.f_ext
         apply_zero!(R, dbc)
         it == 1 && (R0 = norm(R))
         if norm(R) < max(tol, tol*R0)
@@ -142,7 +146,7 @@ function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
         end
         if norm(R) > Rp/2
             assemble_solid!(K, Fint, d, dh, cv, ψ)
-            Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*(K.nzval .+ b*γ/(β*Δt).*fsi.K0.nzval)
+            Kt.nzval .= (1-αm).*M.nzval./(β*Δt^2) .+ (1-αf).*(K.nzval .+ b*γ/(β*Δt).*fsi.K0.nzval)
             Ferrite.apply!(Kt, dbc)
             hht[] = lu(Kt); fsi.refactor[] += 1
         end
@@ -151,7 +155,7 @@ function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
         apply_zero!(Δd, dbc)
         d .+= Δd
     end
-    converged || @warn "HHT Newton did not converge" R0 maxiter
+    converged || @warn "generalised-α Newton did not converge" R0 maxiter
     a .= (d .- dn .- Δt.*vn .- Δt^2*(T(0.5)-β).*an) ./ (β*Δt^2)
     v .= vn .+ Δt.*((1-γ).*an .+ γ.*a)
     sim.pnts .= d[fsi.node_dofs]
@@ -163,13 +167,16 @@ function wipe_interior_p!(sim)
     @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
 end
 
-# the body moves with its position differenced over the flow step, consistent with the
-# measure at tⁿ⁺¹, not the structure's own HHT velocity
-wall_vel(sim,fsi,δt) = (sim.pnts .- fsi.d_n[fsi.node_dofs])./eltype(sim.pnts)(δt)
+# the flow sees the body where the scheme has it: the predictor (to n+½) at dⁿ⁺½ moving at
+# (dⁿ⁺¹-dⁿ)/Δt, the corrector at dⁿ⁺¹ moving at the structure's vⁿ⁺¹, and the load is sampled at
+# dⁿ⁺½, where the structure's equation sits
 function fluid!(sim,fsi,δt)
-    v = wall_vel(sim,fsi,δt)
-    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.solid_pts(sim.pnts),fsi.solid_vel(v))
-    sim_step!(sim;remeasure=true)
+    move!(s,d,v) = (s.body = WaterLilyMeshBodies.update!(s.body,fsi.faces,fsi.solid_pts(d),fsi.solid_vel(v)))
+    dn = fsi.d_n[fsi.node_dofs]
+    d½, v½ = (sim.pnts .+ dn)./2, (sim.pnts .- dn)./eltype(dn)(δt)
+    move!(sim,d½,v½)
+    sim_step!(sim;remeasure=true,midstep=s->move!(s,sim.pnts,sim.struc.u[2][fsi.node_dofs]))
+    move!(sim,d½,v½)
     wipe_interior_p!(sim)
     interface_forces!(sim,fsi.sf,fsi.grid,fsi.entities)
 end
@@ -220,7 +227,7 @@ function make_sim(L=32; thk=8, δ=L/8, ρs=2.5, ν=0.3, βK=0.01, U=1.0, Re=1e4,
     sim = CoupledSimulation(flow; struc, relax=T(relax), maxCol, Nint=nn)
 
     fsi = (; node_dofs, faces, solid_pts, solid_vel, sf=SurfaceForces(plate.body), grid,
-             entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)), f_n=zeros(Ts,ndofs(dh)), d_n=zeros(Ts,ndofs(dh)),
+             entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)), d_n=zeros(Ts,ndofs(dh)),
              refactor=Ref(0), βK, K0, tip=collect(getnodeset(grid,"tip")), δ, W, H, L,
              V0=sum(flow.intf.f[inside(flow.intf.f)]))
     return sim, fsi
