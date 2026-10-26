@@ -181,7 +181,7 @@ function fluid!(sim,fsi,δt)
     interface_forces!(sim,fsi.sf,fsi.grid,fsi.entities)
 end
 
-function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-3,ftol=0.0,rtol=0.0,
+function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true)
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
     CoupledSimulations.sim_step!(sim,(s,δt)->structure!(s,fsi,δt,hht),(s,δt)->fluid!(s,fsi,δt);
