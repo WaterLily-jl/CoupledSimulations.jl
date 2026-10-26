@@ -126,9 +126,10 @@ end
 
 # fluid half: displacement in, surface load out. The body is pipe ∪ valve, update! only moves
 # the valve, and the load is sampled on the valve alone, after the wipe as the leaflets'
-# samplers reach into the pipe wall
+# samplers reach into the pipe wall. The wall moves at the step's mean velocity, differenced in
+# Ts: at the structure's vⁿ⁺¹ the light leaflets diverge from the first step
 function fluid!(sim,fsi,δt)
-    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.shell_pts(sim.pnts),δt)
+    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.shell_pts(sim.pnts),fsi.shell_vel((sim.pnts .- fsi.x_n)./δt))
     sim_step!(sim;remeasure=true)
     wipe_interior_p!(sim)
     interface_forces!(sim.body.b,sim,fsi.sf,fsi.grid,fsi.entities)
@@ -136,9 +137,10 @@ end
 
 # Δt is capped: with the flow near rest only the viscous limit binds (Δt≈6), and against the
 # closed valve that step diverges, as does Δt_max=1 at L=32
-function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rtol=3e-1,
+function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true,Δt_max=0.5)
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
+    fsi.x_n .= sim.pnts # where the step starts
     nit = CoupledSimulations.sim_step!(sim,(s,δt)->structure!(s,fsi,δt,hht),(s,δt)->fluid!(s,fsi,δt);
                                        atol,ftol,rtol,maxiter,reuse)
     sim.flow.Δt[end] = min(sim.flow.Δt[end],Δt_max); return nit
@@ -175,18 +177,19 @@ function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, nu=12, nv=8, ρs=10.0, hL=
     faces = WaterLilyMeshBodies.wetfaces(grid) |> backend
     X0 = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[0,cen,cen]
     shell_pts(disp) = backend(X0 .+ T.(disp))
+    shell_vel(vel) = backend(T.(vel))
     valve = MeshBody(grid; map=(x,t)->x, boundary=false, half_thk=T(2.0), scale=T(1), mem=backend)
-    valve = WaterLilyMeshBodies.update!(valve,faces,shell_pts(zeros(Ts,3,nn)),0)
+    Lg = round(Int,L)
+    valve = NarrowBand(WaterLilyMeshBodies.update!(valve,faces,shell_pts(zeros(Ts,3,nn)),0), (6Lg,nc,nc); mem=backend)
     Rt,ct = T(R),T(cen)
     pipe = AutoBody((x,t)->Rt-hypot(x[2]-ct,x[3]-ct))
 
-    Lg = round(Int,L)
     sim = CoupledSimulation((6Lg,nc,nc),systole(T.((R,cen,U,L,T_sys))...),Lg; struc, body=pipe ∪ valve,
                             U=T(U), ν=T(U*L/Re), T, mem=backend, exitBC=true, relax=T(relax),
                             maxCol, Nint=nn)
 
-    fsi = (; node_dofs, faces, shell_pts, sf=SurfaceForces(valve), grid,
-             entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)),
+    fsi = (; node_dofs, faces, shell_pts, shell_vel, sf=SurfaceForces(valve.body), grid,
+             entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)), x_n=zeros(Ts,3,nn),
              edge=findall(nd->nd.x[1] ≈ (x0+H)*L, grid.nodes), # free edge nodes, in ξ order
              R, cen, up=round(Int,(x0-0.5)*L), dn=round(Int,(x0+2H)*L))
     return sim, fsi
@@ -229,7 +232,7 @@ fig = Figure(size=(1200,600),figure_padding=10)
 _,ax = viz!(sim; fig, f=(buf,a)->ω_LU!(buf,a,fsi.R,fsi.cen), verbose=false, body=false,
             colormap=:linear_blue_95_50_c20_n256, colorrange=(4.0,40.0), algorithm=:mip,
             hidedecorations=true, azimuth=-π/2+0.3, elevation=π/8)
-leaflets = Observable(body_mesh(sim.body.b))
+leaflets = Observable(body_mesh(sim.body.b.body))
 mesh!(ax, leaflets; color=:white)
 
 # solve one systole
@@ -243,7 +246,7 @@ data = NTuple{5,Float64}[]
             push!(data,(sim_time(sim),goa(sim,fsi),nit,norm(sim.forces),Δp(sim,fsi)))
         end
         println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), goa=$(round(goa(sim,fsi),digits=3))")
-        viz_step!(fig,sim,sim_time(sim)); leaflets[] = body_mesh(sim.body.b)
+        viz_step!(fig,sim,sim_time(sim)); leaflets[] = body_mesh(sim.body.b.body)
         GLMakie.recordframe!(io)
     end
 end

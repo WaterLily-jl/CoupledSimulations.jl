@@ -116,7 +116,7 @@ end
 
 # fluid half: displacement in, surface load out
 function fluid!(sim,fsi,δt)
-    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.shell_pts(sim.pnts),δt)
+    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.shell_pts(sim.pnts),fsi.shell_vel(sim.struc.u[2][fsi.node_dofs]))
     sim_step!(sim;remeasure=true)
     # pressure jump across each triangle, integrated against the shape functions of its cell
     interface_forces!(sim,fsi.sf,fsi.grid,fsi.entities)
@@ -129,7 +129,7 @@ function wipe_interior_p!(sim)
 end
 
 # fluid only while the structure is held, then the coupled step
-function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rtol=3e-1,
+function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true)
     if sim_time(sim) < fsi.t_hold
         fluid!(sim,fsi,Float64(sim.flow.Δt[end])) # keeps a live force predictor
@@ -170,6 +170,7 @@ function make_sim(L=32; AR=1, nx=8, ny=8, μ=0.78125, Ca=64.0, thk=0.5, ν=0.0, 
     faces = WaterLilyMeshBodies.wetfaces(grid) |> backend
     X0 = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[L/2,L/2,L]
     shell_pts(disp) = backend(X0 .+ T.(disp))
+    shell_vel(vel) = backend(T.(vel))
 
     # break the w≡0 symmetry before the body is built
     node_id(i,j,nx) = j*(nx+1) + i + 1
@@ -178,10 +179,10 @@ function make_sim(L=32; AR=1, nx=8, ny=8, μ=0.78125, Ca=64.0, thk=0.5, ν=0.0, 
     end
     d0 = struc.u[1][node_dofs]
 
-    # seat the body on the seeded shape with dt=0, so the first real update! differences to
-    # zero velocity rather than jolting the fluid
+    # seat the body on the seeded shape at rest, then band it
+    Lg = round(Int,L); dims = (4Lg,2Lg,2Lg)
     body = MeshBody(grid; map=(x,t)->x, boundary=false, half_thk=T(2.0), scale=T(1), mem=backend)
-    body = WaterLilyMeshBodies.update!(body,faces,shell_pts(d0),0)
+    body = NarrowBand(WaterLilyMeshBodies.update!(body,faces,shell_pts(d0),0), dims; mem=backend)
 
     # Nint=nn sizes both halves of the coupling vector as (3,nn); a MeshBody has no interface
     # points of its own. The coupling eltype follows struc.u[1], ie. Ts.
@@ -189,9 +190,8 @@ function make_sim(L=32; AR=1, nx=8, ny=8, μ=0.78125, Ca=64.0, thk=0.5, ν=0.0, 
     # there, so the walls stop reflecting back on a flag that spans half the domain width.
     # `pois_ctor` is exactly what `BiotSimulation` hands `Simulation`, and CoupledSimulation
     # forwards its kwargs there; leaving it out restores WaterLily's own default
-    Lg = round(Int,L)
     biotkw = biot ? (; pois_ctor=flow->BiotSavartPoisson(flow;mem=backend)) : (;)
-    sim = CoupledSimulation((4Lg,2Lg,2Lg),(T(U),zero(T),zero(T)),Lg; struc, body, U=T(U),
+    sim = CoupledSimulation(dims,(T(U),zero(T),zero(T)),Lg; struc, body, U=T(U),
                             ν=T(U*L/Re), T, mem=backend, relax=T(relax), maxCol, Nint=nn, biotkw...)
     sim.pnts .= d0 # structure! never runs during the hold, so seat pnts too
 
@@ -207,7 +207,7 @@ function make_sim(L=32; AR=1, nx=8, ny=8, μ=0.78125, Ca=64.0, thk=0.5, ν=0.0, 
 
     # everything CoupledSimulation has no field for. The accepted force and displacement are
     # sim.forces and sim.pnts, both (3,nn), which is what the coupling accelerates in place
-    fsi = (; node_dofs, faces, shell_pts, sf=SurfaceForces(sim.body), grid,
+    fsi = (; node_dofs, faces, shell_pts, shell_vel, sf=SurfaceForces(body.body), grid,
              entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)),
              t_hold=Ts(t_hold), t_ramp=Ts(t_ramp),
              tip=node_dofs[3,node_id(nx,ny÷2,nx)]) # trailing edge, mid-span
@@ -242,7 +242,7 @@ fig = Figure(size=(1200,800),figure_padding=10)
 _,ax = viz!(sim; fig, f=ω_LU!, verbose=false, body=false,
             colormap=:linear_blue_95_50_c20_n256, colorrange=(0.5,6.0), algorithm=:mip,
             hidedecorations=true, azimuth=-3π/4, elevation=π/6)
-shell = Observable(body_mesh(sim.body))
+shell = Observable(body_mesh(sim.body.body))
 mesh!(ax, shell; color=:white)
 
 # solve
@@ -256,7 +256,7 @@ data = Tuple{Float64,Float64,Int,Float64}[]
         end
         println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2))")
         # make the viz
-        viz_step!(fig,sim,sim_time(sim)); shell[] = body_mesh(sim.body)
+        viz_step!(fig,sim,sim_time(sim)); shell[] = body_mesh(sim.body.body)
         GLMakie.recordframe!(io)
     end
 end
