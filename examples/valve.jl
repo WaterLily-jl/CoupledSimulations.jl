@@ -154,16 +154,29 @@ function systole(R::T, cen::T, U::T, L::T, T_sys::T; n=8) where T
     (i,x,t) -> i==1 ? k*Ub(t)*max(zero(t), 1-(hypot(x[2]-cen,x[3]-cen)/R)^n) : zero(t)
 end
 
-# the pipe diameter is L cells and the domain 6L x (L+16) x (L+16). Geometry in units of L:
+# idealised aortic root: a pipe of radius R that bulges by a cosine bump, from R at xs to
+# (1+a)R at mid-length and back to R at xs+ls, the sinus downstream of the valve. A body of
+# revolution, its sdf divided by √(1+r'²) to stay a distance on the bump's flanks. Returns the
+# sdf and the wall radius r(x)
+function aortic_root(R::T, cen::T, xs::T, ls::T, a::T) where T
+    s(x) = clamp((x-xs)/ls, zero(T), one(T))
+    r(x) = R*(1 + a*(1-cos(T(2π)*s(x)))/2)
+    dr(x) = R*a*T(π)/ls*sin(T(2π)*s(x))
+    (x,t) -> (r(x[1]) - hypot(x[2]-cen,x[3]-cen))/√(1+dr(x[1])^2), r
+end
+
+# the pipe diameter is L cells, the sinus (1+sinus)L, and the domain 6L x ((1+sinus)L+16)². The
+# sinus starts at the free edge, x0+H, as the commissures are clamped on the wall up to there,
+# and is ls long. Geometry in units of L:
 # attachment belly at x0, commissures at x0+Hc, free edge at x0+H. The structure is given
 # by physical ratios: ρs/ρf, h/L and E/ρf·U², ie. ~1, 0.5mm/25mm, 2MPa/(1060kg/m³·1m²/s²).
 # ρs/ρf=1 diverges in a few steps whatever relax or Δt, the added mass is ~50x the leaflet's
-function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, nu=12, nv=8, ρs=10.0, hL=0.02, Es=1900.0,
+function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, sinus=0.4, ls=1.0, nu=12, nv=8, ρs=10.0, hL=0.02, Es=1900.0,
                   ν=0.45, U=1.0, ρf=1.0, Re=1000, T_sys=12.0, relax=0.5, maxCol=8,
                   Ts=Float64, T=Float32, backend=Array)
 
     println("Using backend: ",backend,", flow eltype: ",T,", structure eltype: ",Ts)
-    R = L/2; nc = round(Int,L)+16; cen = nc/2
+    R = L/2; nc = round(Int,(1+sinus)*L)+16; cen = nc/2
     thk = hL*L; ρ = ρs*ρf; E = Es*ρf*U^2
     println("  L = ",L," cells   h = ",round(thk,sigdigits=3)," cells   μ = ρs·h/ρf·L = ",ρs*hL,
             "   E·h/ρf·U²·L = ",round(Es*hL,sigdigits=4),"   K_B = ",round(Es*hL^3/12(1-ν^2),sigdigits=4))
@@ -181,8 +194,8 @@ function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, nu=12, nv=8, ρs=10.0, hL=
     valve = MeshBody(grid; map=(x,t)->x, boundary=false, half_thk=T(2.0), scale=T(1), mem=backend)
     Lg = round(Int,L)
     valve = NarrowBand(WaterLilyMeshBodies.update!(valve,faces,shell_pts(zeros(Ts,3,nn)),0), (6Lg,nc,nc); mem=backend)
-    Rt,ct = T(R),T(cen)
-    pipe = AutoBody((x,t)->Rt-hypot(x[2]-ct,x[3]-ct))
+    root,rw = aortic_root(T.((R,cen,(x0+H)*L,ls*L,sinus))...)
+    pipe = AutoBody(root)
 
     sim = CoupledSimulation((6Lg,nc,nc),systole(T.((R,cen,U,L,T_sys))...),Lg; struc, body=pipe ∪ valve,
                             U=T(U), ν=T(U*L/Re), T, mem=backend, exitBC=true, relax=T(relax),
@@ -191,7 +204,7 @@ function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, nu=12, nv=8, ρs=10.0, hL=
     fsi = (; node_dofs, faces, shell_pts, shell_vel, sf=SurfaceForces(valve.body), grid,
              entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)), x_n=zeros(Ts,3,nn),
              edge=findall(nd->nd.x[1] ≈ (x0+H)*L, grid.nodes), # free edge nodes, in ξ order
-             R, cen, up=round(Int,(x0-0.5)*L), dn=round(Int,(x0+2H)*L))
+             R, rw, cen, up=round(Int,(x0-0.5)*L), dn=round(Int,(x0+H+ls+0.5)*L))
     return sim, fsi
 end
 
@@ -203,16 +216,18 @@ function goa(sim,fsi)
     abs(sum(y.*circshift(z,-1) .- circshift(y,-1).*z))/2/(π*fsi.R^2)
 end
 
-# transvalvular pressure drop over ½ρU², from cross-section means on the pipe core
+# transvalvular pressure drop over ½ρU², from cross-section means on the pipe core, downstream
+# past the sinus
 function Δp(sim,fsi)
     c,w = round(Int,fsi.cen)+1, round(Int,fsi.R/2)
     p̄(i) = sum(@view sim.flow.p[i,c-w:c+w,c-w:c+w])/(2w+1)^2
     2(p̄(fsi.up)-p̄(fsi.dn))/sim.U^2
 end
 
-# vorticity magnitude made dimensionless with L/U, kept off the pipe wall's own boundary layer
-function ω_LU!(buf,a,R,cen)
-    @inside a.flow.σ[I] = hypot(loc(0,I)[2]-cen,loc(0,I)[3]-cen) < R-4 ? WaterLily.ω_mag(I,a.flow.u)*a.L/a.U : 0f0
+# vorticity magnitude made dimensionless with L/U, kept off the wall's own boundary layer, rw(x)
+# the wall radius
+function ω_LU!(buf,a,rw,cen)
+    @inside a.flow.σ[I] = hypot(loc(0,I)[2]-cen,loc(0,I)[3]-cen) < rw(loc(0,I)[1])-4 ? WaterLily.ω_mag(I,a.flow.u)*a.L/a.U : 0f0
     copyto!(buf,@view a.flow.σ[inside(a.flow.σ)])
 end
 
@@ -229,7 +244,7 @@ coupling_logger("valve")
 
 GLMakie.activate!(visible=false)
 fig = Figure(size=(1200,600),figure_padding=10)
-_,ax = viz!(sim; fig, f=(buf,a)->ω_LU!(buf,a,fsi.R,fsi.cen), verbose=false, body=false,
+_,ax = viz!(sim; fig, f=(buf,a)->ω_LU!(buf,a,fsi.rw,fsi.cen), verbose=false, body=false,
             colormap=:linear_blue_95_50_c20_n256, colorrange=(4.0,40.0), algorithm=:mip,
             hidedecorations=true, azimuth=-π/2+0.3, elevation=π/8)
 leaflets = Observable(body_mesh(sim.body.b.body))
