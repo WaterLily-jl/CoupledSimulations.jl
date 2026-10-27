@@ -137,7 +137,7 @@ end
 
 # Δt is capped: with the flow near rest only the viscous limit binds (Δt≈6), and against the
 # closed valve that step diverges, as does Δt_max=1 at L=32
-function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rtol=3e-1,
+function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rtol=1e-1,
                    maxiter=25,reuse=true,Δt_max=0.5)
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
     fsi.x_n .= sim.pnts # where the step starts
