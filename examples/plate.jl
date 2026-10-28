@@ -162,14 +162,15 @@ function wipe_interior_p!(sim)
     @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
 end
 
+# the wall moves at the structure's velocity, not at positions differenced over δt
 function fluid!(sim,fsi,δt)
-    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.solid_pts(sim.pnts),δt)
+    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.solid_pts(sim.pnts),fsi.solid_vel(sim.struc.u[2][fsi.node_dofs]))
     sim_step!(sim;remeasure=true)
     wipe_interior_p!(sim)
     interface_forces!(sim,fsi.sf,fsi.grid,fsi.entities)
 end
 
-function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rtol=3e-1,
+function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true,Δt_max=0.5)
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
     nit = CoupledSimulations.sim_step!(sim,(s,δt)->structure!(s,fsi,δt,hht),(s,δt)->fluid!(s,fsi,δt);
@@ -201,6 +202,7 @@ function make_sim(L=32; δ=1.0, ρs=2.5, ν=0.3, U=1.0, ρf=1.0, Re=1000, t_ramp
     faces = WaterLilyMeshBodies.wetfaces(grid) |> backend
     X0 = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[1.5L,1.5L,0]
     solid_pts(disp) = backend(X0 .+ T.(disp))
+    solid_vel(vel) = backend(T.(vel))
     plate = MeshBody(grid; map=(x,t)->x, boundary=true, scale=T(1), mem=backend)
     # placed before the band is built, so its first (full) flood fill sees the plate in the tank
     plate = NarrowBand(WaterLilyMeshBodies.update!(plate,faces,solid_pts(zeros(Ts,3,nn)),0), dims; mem=backend)
@@ -208,7 +210,7 @@ function make_sim(L=32; δ=1.0, ρs=2.5, ν=0.3, U=1.0, ρf=1.0, Re=1000, t_ramp
     sim = CoupledSimulation(dims,ramp(T(U),T(t_ramp)),L; struc, body=plate,
                             U=T(U), ν=T(U*L/Re), T, mem=backend, relax=T(relax), maxCol, Nint=nn)
 
-    fsi = (; node_dofs, faces, solid_pts, sf=SurfaceForces(plate.body), grid,
+    fsi = (; node_dofs, faces, solid_pts, solid_vel, sf=SurfaceForces(plate.body), grid,
              entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)),
              refactor=Ref(0), tip=collect(getnodeset(grid,"tip")), thk, W, H)
     return sim, fsi

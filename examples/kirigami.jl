@@ -189,7 +189,7 @@ function wipe_interior_p!(sim)
 end
 
 function fluid!(sim,fsi,δt)
-    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.shell_pts(sim.pnts),δt)
+    sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.shell_pts(sim.pnts),fsi.shell_vel(sim.struc.u[2][fsi.node_dofs]))
     sim_step!(sim;remeasure=true)
     wipe_interior_p!(sim)
     interface_forces!(sim,fsi.sf,fsi.grid,fsi.entities)
@@ -197,7 +197,7 @@ end
 
 # one coupled step, then the fall is advanced with the Ẇ the converged structure found, and
 # the next step's inflow ramps from W at that rate
-function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rtol=3e-1,
+function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true,Δt_max=0.5)
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
     δt = sim.flow.Δt[end]
@@ -235,8 +235,9 @@ function make_sim(R=32; x0=2.0, m=1.5, μ=0.2, hR=0.02, Ca=50.0, ν=0.3, U=1.0, 
     faces = WaterLilyMeshBodies.wetfaces(grid) |> backend
     X0 = T[nd.x[d] for d in 1:3, nd in grid.nodes] .+ T[x0*R,cen,cen]
     shell_pts(disp) = backend(X0 .+ T.(disp))
+    shell_vel(vel) = backend(T.(vel))
     canopy = MeshBody(grid; map=(x,t)->x, boundary=false, half_thk=T(2.0), scale=T(1), mem=backend)
-    canopy = WaterLilyMeshBodies.update!(canopy,faces,shell_pts(zeros(Ts,3,nn)),0)
+    canopy = NarrowBand(WaterLilyMeshBodies.update!(canopy,faces,shell_pts(zeros(Ts,3,nn)),0), dims; mem=backend)
 
     # released from rest, the first step already accelerates as the coupled step would
     g = U^2/R; Ẇ = m*g/(m+mₐ)
@@ -246,7 +247,7 @@ function make_sim(R=32; x0=2.0, m=1.5, μ=0.2, hR=0.02, Ca=50.0, ν=0.3, U=1.0, 
                             maxCol, Nint=nn)
 
     r = [norm(nd.x) for nd in grid.nodes]
-    fsi = (; node_dofs, faces, shell_pts, sf=SurfaceForces(canopy), grid,
+    fsi = (; node_dofs, faces, shell_pts, shell_vel, sf=SurfaceForces(canopy.body), grid,
              entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)),
              m, mₐ, g, Me, Ẇ=Ref(Ẇ), refactor=Ref(0), fall=Ref((W=0.0,Ẇ,X=0.0)),
              rim=findall(>(0.97R),r), R, cen)
@@ -279,7 +280,7 @@ fig = Figure(size=(1200,700),figure_padding=10)
 _,ax = viz!(sim; fig, f=ω_LU!, verbose=false, body=false,
             colormap=:linear_blue_95_50_c20_n256, colorrange=(2.0,20.0), algorithm=:mip,
             hidedecorations=true, azimuth=-π/2+0.3, elevation=π/8)
-canopy = Observable(body_mesh(sim.body))
+canopy = Observable(body_mesh(sim.body.body))
 mesh!(ax, canopy; color=:white)
 
 # fall for t_end convective times R/U
@@ -295,7 +296,7 @@ data = NTuple{7,Float64}[]
         end
         println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), ",
                 "W=$(round(fsi.fall[].W,digits=3)), rim=$(round(rim(sim,fsi),digits=3)), refactors=$(fsi.refactor[])")
-        viz_step!(fig,sim,sim_time(sim)); canopy[] = body_mesh(sim.body)
+        viz_step!(fig,sim,sim_time(sim)); canopy[] = body_mesh(sim.body.body)
         GLMakie.recordframe!(io)
     end
 end
