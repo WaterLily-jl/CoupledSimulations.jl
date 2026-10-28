@@ -261,7 +261,7 @@ solid_color(sim, fsi, faces) = (u = sim.struc.u[1][fsi.node_dofs]; Float32[u[1,n
 L = 32
 δ = L/8 # the flexible plate
 sim,fsi = make_sim(L;backend=CuArray,δ)
-coupling_logger("dambreak_fsi")
+coupling_logger("dambreak")
 
 GLMakie.activate!(visible=false)
 fig = Figure(size=(1600,700),figure_padding=10)
@@ -287,7 +287,7 @@ linesegments!(ax2, [(i ≤ 4 ? (box[i],box[mod1(i+1,4)]) : i ≤ 8 ? (top[i-4],t
 Colorbar(fig[1,3]; colormap=:balance, limits=(-1,1), label="u_x/δ", height=Relative(0.6))
 colsize!(fig.layout, 1, Relative(0.62))
 
-video = "dambreak_fsi-soft-L$L.mp4"
+video = "dambreak-soft-L$L.mp4"
 t_end = 8.0
 data = NTuple{5,Float64}[]
 @time GLMakie.record(fig,video;framerate=30,compression=5) do io
@@ -311,5 +311,5 @@ data = NTuple{5,Float64}[]
     end
 end
 println("Video saved to ",abspath(video))
-jldsave("dambreak_fsi-soft-L$L.jld2"; t=getindex.(data,1), tip=getindex.(data,2), Fx=getindex.(data,3),
+jldsave("dambreak-soft-L$L.jld2"; t=getindex.(data,1), tip=getindex.(data,2), Fx=getindex.(data,3),
         dV=getindex.(data,4), nit=getindex.(data,5))
