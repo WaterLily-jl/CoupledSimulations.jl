@@ -50,8 +50,11 @@ CI (`.github/workflows/ci.yml`) runs `julia-buildpkg` + `julia-runtest` + `julia
 checkpoints with `store!`, then per sub-iteration runs `structure!(sim,δt)` (reads `sim.forces`,
 writes `sim.pnts`), `fluid!(sim,δt)` (reads `sim.pnts`, moves the body, steps the flow, writes
 `sim.forces`), and `update!(sim.cpl, sim.pnts, sim.forces)`, which accelerates both arrays in
-place; on failure it `revert!`s everything and repeats. Returns the sub-iteration count, warns at
-`maxiter`. `δt` is read inside the loop on purpose (see the docstring). Anything case-specific —
+place; on failure it `revert!`s everything and repeats. Returns the sub-iteration count. At
+`maxiter` it warns and accepts the step from its best sub-iterate (smallest logged r₂), not its
+last: it reverts, replays `structure!`/`fluid!` from that sub-iterate's input force, sets
+`cpl.x` to it, and logs the replay as an `iter=0` line. The replay costs one sub-iteration;
+keeping a second flow checkpoint would cost a copy of `u`,`p` per improvement. `δt` is read inside the loop on purpose (see the docstring). Anything case-specific —
 load ramps, a fluid-only hold phase, diagnostics, the structural solver's own caches (eg. a
 factorised tangent) — belongs in the callbacks, not in the loop.
 

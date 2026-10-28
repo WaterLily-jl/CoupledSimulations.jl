@@ -339,6 +339,21 @@ end
     it = @test_logs (:warn,) match_mode=:any sim_step!(sim, structure!, fluid!; atol=1e-14, maxiter=2)
     @test it == 2
 
+    # a capped step is accepted from its best sub-iterate, re-solved, not from its last: a map
+    # that jumps on sub-iterations 4-6 (as the valve's did after a stall), by a different amount
+    # each time so it has no fixed point there, must not leave the jump in the accepted state,
+    # and the next step must start from the good one
+    ncall = Ref(0)
+    jumpy!(sim,δt) = (ncall[] += 1; fluid!(sim,δt); 4 ≤ ncall[] ≤ 6 && (sim.forces .+= 10ncall[]))
+    sim = mk()
+    it = @test_logs (:warn,) match_mode=:any sim_step!(sim, structure!, jumpy!; atol=1e-14, maxiter=6)
+    @test it == 6 && ncall[] == 7                        # one replay
+    @test maximum(abs, sim.forces .- fstar) < 1e-2       # the best (3rd) iterate, not the 6th
+    @test vec(sim.pnts) ≈ Ms .* sim.cpl.x[sim.cpl.subs[2]] .+ p0 # solved from the force kept,
+    @test sim.forces ≈ Kf .* sim.pnts .+ f0                 # with the clean map's load
+    @test length(sim.flow.Δt) == nΔt + 1                 # still one accepted flow step
+    @test sim_step!(sim, structure!, fluid!; atol=1e-6, maxiter=30) < 10
+
     # either scheme drops into the same loop, and relaxation needs more sub-iterations than
     # quasi-Newton. Both must actually CONVERGE for that comparison to mean anything -- a run
     # that hits the cap would satisfy `>` for the wrong reason

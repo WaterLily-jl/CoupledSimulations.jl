@@ -23,6 +23,8 @@ end
 
 Log the pressure solver to `fname.log`, as `WaterLily.logger` does, and the coupling to
 `fname_coupling.log`, one line per sub-iteration: `t, Δt, iter, r₂, ‖r‖, floor, converged`.
+A step that hits `maxiter` ends with an `iter=0` line, the replay of its best sub-iterate,
+with that sub-iterate's number in the `floor` column.
 Warnings and errors still reach the console.
 """
 function coupling_logger(fname::String="CoupledSimulations")
@@ -253,6 +255,12 @@ secondary, an interface force), which is also what the coupling scheme accelerat
     fluid!(sim,δt)       reads `sim.pnts`, moves the body, advances the flow,
                          writes `sim.forces`
 
+At `maxiter` the step is accepted from its best sub-iterate, not its last: the flow and
+structure are reverted and re-solved from the interface force that gave the smallest residual,
+and the scheme's interface is set to it. A sub-iteration costs a flow step, so this replays one
+rather than keeping a second copy of the flow state. It is what the next step starts from, so
+a map that stalls and then jumps late in a capped step doesn't carry the jump forward.
+
 `reuse=false` calls [`reset_window!`](@ref) each step instead of letting the quasi-Newton
 secant window roll across step. `atol` is a tolerance on the *relative* interface residual;
 `ftol`, an absolute number in the units of the coupling variable, and `rtol`, a factor on the
@@ -262,20 +270,38 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0
                    maxiter=25, reuse=true)
     store!(sim); new_window!(sim.cpl)
     reuse || reset_window!(sim.cpl)
+    fᵏ, fᵇ, rᵇ, kᵇ = similar(sim.forces), similar(sim.forces), Inf, 0 # this and the best input force
     for iter in 1:maxiter
         δt = Float64(sim.flow.Δt[end])      # read HERE, see the note above
+        copyto!(fᵏ, sim.forces)
         structure!(sim, δt)
         fluid!(sim, δt)
         @cplog "$(sim_time(sim)), $δt, $iter"
+        # the residual `update!` logs, ranked before it overwrites the arrays
+        rᵏ = res(sim.cpl, sim.pnts, sim.forces)
+        rᵏ < rᵇ && (copyto!(fᵇ, fᵏ); rᵇ = rᵏ; kᵇ = iter)
         # `update!` overwrites both arrays in place with the accelerated values; it is the
         # force half that the structure is then solved with on the next sub-iteration
         update!(sim.cpl, sim.pnts, sim.forces; atol, ftol, rtol) && return iter
-        if iter == maxiter
-            @warn "coupling hit the iteration cap" iter atol
+        revert!(sim)
+        if iter == maxiter # replay the best sub-iterate and accept it
+            copyto!(sim.forces, fᵇ)
+            structure!(sim, δt)
+            fluid!(sim, δt)
+            concatenate!(sim.cpl.x, sim.pnts, fᵇ, sim.cpl.subs)
+            xᵏ = zero(sim.cpl.x); concatenate!(xᵏ, sim.pnts, sim.forces, sim.cpl.subs)
+            r = res(sim.cpl.x, xᵏ)
+            @cplog "$(sim_time(sim)), $δt, 0, $r, $(resnorm(sim.cpl.x, xᵏ)), $kᵇ, false\n"
+            @warn "coupling hit the iteration cap, kept the best sub-iterate" iter atol best=kᵇ res_best=rᵇ res_replay=r
             return iter
         end
-        revert!(sim)
     end
+end
+
+# the relative residual `update!` is about to log, without touching the scheme
+function res(cp::AbstractCoupling, primary, secondary)
+    xᵏ = zero(cp.x); concatenate!(xᵏ, primary, secondary, cp.subs)
+    res(cp.x, xᵏ)
 end
 export CoupledSimulation,store!,revert!,store_flow,store_flow!,revert_flow!,sim_step!,reset_window!,new_window!,pois_n
 
