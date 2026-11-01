@@ -23,7 +23,7 @@ ParametricBodiesExt = "ParametricBodies"
 WaterLilyMeshBodiesExt = "WaterLilyMeshBodies"
 
 [compat]
-KernelAbstractions = "0.9.34"
+KernelAbstractions = "0.9.34, 0.10.2"
 LinearAlgebra = "1.11.0"
 Logging = "1.11.0"
 LoggingExtras = "1.1"
