@@ -1,12 +1,7 @@
 using WaterLily,LinearAlgebra
 using WaterLilyMeshBodies,FerriteShells,CoupledSimulations
-<<<<<<< Updated upstream
-using JLD2,CUDA
-using GLMakie,GeometryBasics
-=======
 using JLD2,CUDA,WriteVTK,StaticArrays
 using GLMakie,GeometryBasics,Meshing # Meshing: the λ₂ isosurface
->>>>>>> Stashed changes
 
 # three leaflets on a (ξ,η) ∈ [0,3]×[0,1] grid, η=0 the attachment and η=1 the free edge.
 # The attachment is U-shaped on the wall, from x0 at the belly to x0+Hc at the commissures.
@@ -237,16 +232,6 @@ function aortic_root(R::T, cen::T, x0::T, Hc::T, xj::T, a::T) where T
     sdf, rw
 end
 
-<<<<<<< Updated upstream
-# the pipe diameter is L cells, the sinus (1+sinus)L, and the domain 6L x ((1+sinus)L+16)². The
-# sinus starts at the free edge, x0+H, as the commissures are clamped on the wall up to there,
-# and is ls long. Geometry in units of L:
-# attachment belly at x0, commissures at x0+Hc, free edge at x0+H. The structure is given
-# by physical ratios: ρs/ρf, h/L and E/ρf·U², ie. ~1, 0.5mm/25mm, 2MPa/(1060kg/m³·1m²/s²).
-# ρs/ρf=1 diverges in a few steps whatever relax or Δt, the added mass is ~50x the leaflet's
-function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, sinus=0.4, ls=1.0, nu=12, nv=8, ρs=10.0, hL=0.02, Es=1900.0,
-                  ν=0.45, U=1.0, ρf=1.0, Re=1000, T_sys=12.0, relax=0.5, maxCol=8,
-=======
 # the pipe diameter is L cells, the sinuses (1+sinus)L across at their deepest, and the domain
 # 6L x ((1+sinus)L+16)², periodic in x with the fringe over its last lf·L. Geometry in units of L:
 # attachment belly at x0, commissures at x0+Hc, free edge at x0+H, sinotubular junction stj
@@ -256,7 +241,6 @@ function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, sinus=0.4, ls=1.0, nu=12, 
 function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, fillet=4.0, sinus=0.4, stj=0.25, nu=12, nv=8, ρs=10.0, hL=0.02, Es=1900.0,
                   ν=0.45, U=1.0, ρf=1.0, Re=1000, T_sys=12.0, Δp₀=5.0, lf=1.0, λf=0.5,
                   relax=0.5, maxCol=8,
->>>>>>> Stashed changes
                   Ts=Float64, T=Float32, backend=Array)
 
     println("Using backend: ",backend,", flow eltype: ",T,", structure eltype: ",Ts)
@@ -288,13 +272,9 @@ function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, fillet=4.0, sinus=0.4, stj
     fsi = (; node_dofs, faces, shell_pts, shell_vel, sf=SurfaceForces(valve.body), grid,
              entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)), x_n=zeros(Ts,3,nn),
              edge=findall(nd->nd.x[1] ≈ (x0+H)*L, grid.nodes), # free edge nodes, in ξ order
-<<<<<<< Updated upstream
-             R, rw, cen, up=round(Int,(x0-0.5)*L), dn=round(Int,(x0+H+ls+0.5)*L))
-=======
              R, rw, cen, up=round(Int,(x0-0.5)*L), dn=round(Int,(x0+H+stj+1)*L), G, udf, is, A,
              away=findall(nd->rw(nd.x...)-hypot(nd.x[2],nd.x[3]) > 2, grid.nodes),
              diag=Dict{Symbol,Any}(:sub=>0,:hht_it=>0,:hht_R0=>0.0,:hht_max=>0,:hht_fail=>0,:io=>devnull))
->>>>>>> Stashed changes
     return sim, fsi
 end
 
@@ -314,12 +294,6 @@ function Δp(sim,fsi)
     2(p̄(fsi.up)-p̄(fsi.dn))/sim.U^2
 end
 
-<<<<<<< Updated upstream
-# vorticity magnitude made dimensionless with L/U, kept off the wall's own boundary layer, rw(x)
-# the wall radius
-function ω_LU!(buf,a,rw,cen)
-    @inside a.flow.σ[I] = hypot(loc(0,I)[2]-cen,loc(0,I)[3]-cen) < rw(loc(0,I)[1])-4 ? WaterLily.ω_mag(I,a.flow.u)*a.L/a.U : 0f0
-=======
 # bulk velocity in the straight inlet, over U
 Ub(sim,fsi) = sum(@view sim.flow.u[fsi.is,:,:,1])/fsi.A[]/sim.U
 
@@ -329,7 +303,6 @@ Ub(sim,fsi) = sum(@view sim.flow.u[fsi.is,:,:,1])/fsi.A[]/sim.U
 function λ₂_LU!(buf,a)
     measure_sdf!(a.flow.σ,a.body,sim_time(a);fastd²=25)
     @inside a.flow.σ[I] = a.flow.σ[I] > 4 ? WaterLily.λ₂(I,a.flow.u)*a.L^2/a.U^2 : 0f0
->>>>>>> Stashed changes
     copyto!(buf,@view a.flow.σ[inside(a.flow.σ)])
 end
 
@@ -342,11 +315,6 @@ end
 # the pipe diameter in cells sets the whole resolution. The drive is the T_sys systole, the run
 # stops at t_end
 L = 128
-<<<<<<< Updated upstream
-sim,fsi = make_sim(L;nu=24,nv=16,backend=CuArray)
-coupling_logger("valve")
-
-=======
 T_sys, t_end, dt_print = 12.0, 6.0, 0.05
 sim,fsi = make_sim(L;nu=24,nv=16,ρs=1.0,Re=3500,T_sys,backend=CuArray)
 coupling_logger("valve")
@@ -372,7 +340,6 @@ stalled, capped = Ref(0), Ref(0)
 nodal(d) = [n.x[k]+d[fsi.node_dofs[k,i]] for k in 1:3, (i,n) in pairs(fsi.grid.nodes)]
 
 # the λ₂ = -10 isosurface and the leaflets
->>>>>>> Stashed changes
 GLMakie.activate!(visible=false)
 fig = Figure(size=(1200,600),figure_padding=10)
 _,ax = viz!(sim; fig, f=λ₂_LU!, isomesh=-10, verbose=false, body=false,
@@ -380,21 +347,6 @@ _,ax = viz!(sim; fig, f=λ₂_LU!, isomesh=-10, verbose=false, body=false,
 leaflets = Observable(body_mesh(sim.body.b.body))
 mesh!(ax, leaflets; color=:white)
 
-<<<<<<< Updated upstream
-# solve one systole
-video = "valve-L$L.mp4"
-T_sys = 12.0
-data = NTuple{5,Float64}[]
-@time GLMakie.record(fig,video;framerate=30,compression=5) do io
-    for tᵢ in range(0,T_sys;step=T_sys/360)
-        while sim_time(sim) < tᵢ
-            nit = sim_step!(sim,fsi)
-            push!(data,(sim_time(sim),goa(sim,fsi),nit,norm(sim.forces),Δp(sim,fsi)))
-        end
-        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), goa=$(round(goa(sim,fsi),digits=3))")
-        viz_step!(fig,sim,sim_time(sim)); leaflets[] = body_mesh(sim.body.b.body)
-        GLMakie.recordframe!(io)
-=======
 # solve to t_end, without contact between the leaflets: a frame and the leaflet nodes every
 # dt_print/3, the vtk every dt_print, the time series so far every 36 frames, so a crash keeps
 # them. Per step: the time series below, and the structural state of the last n_hist steps
@@ -452,7 +404,6 @@ try
             (k-1)%3==0 && save_vtk()
             (k-1)%36==0 && save_data()
         end
->>>>>>> Stashed changes
     end
 catch e
     dump_state(sprint(showerror,e))
@@ -461,9 +412,4 @@ finally
     close(fsi.diag[:io]); close(wr); close(wr_shell)
 end
 println("Video saved to ",abspath(video))
-<<<<<<< Updated upstream
-jldsave("valve-L$L.jld2"; t=getindex.(data,1), goa=getindex.(data,2), nit=getindex.(data,3),
-                      fnorm=getindex.(data,4), dp=getindex.(data,5))
-=======
 save_data()
->>>>>>> Stashed changes
