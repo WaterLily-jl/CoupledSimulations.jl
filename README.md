@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/CI.yml)
 
-![heart valve](example/valve.gif)
+![heart valve](examples/valve.gif)
 
 Enables partitioned `CoupledSimulations` fluid-structure interaction on top of [WaterLily.jl](https://github.com/WaterLily-jl/WaterLily.jl).
 

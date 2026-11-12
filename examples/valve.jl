@@ -372,7 +372,7 @@ end
 
 # the pipe diameter in cells sets the whole resolution. The drive is the T_sys systole, the run
 # stops at t_end
-L = 64
+L = 128
 T_sys, t_end, dt_print = 12.0, 6.0, 0.05
 sim,fsi = make_sim(L;nu=3L÷16,nv=L÷8,ρs=1.0,Re=3500,T_sys,backend=CuArray)
 coupling_logger("valve-L$L")
