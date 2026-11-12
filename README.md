@@ -1,17 +1,14 @@
 # CoupledSimulations.jl
 
-## Overview
+[![CI](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/CI.yml)
 
-Partitioned, implicitly-coupled fluid-structure interaction on top of
-[WaterLily.jl](https://github.com/WaterLily-jl/WaterLily.jl). Each time step sub-iterates
-between a structural solver of your choice and the flow until the interface displacement and
-force agree, accelerated by IQN-ILS quasi-Newton (preCICE's scheme, with secant reuse across
-time steps) or by constant relaxation. The structural solver is not part of the package: you
-hand it in through two callbacks.
+![heart valve](example/valve.gif)
 
-Bodies from [ParametricBodies.jl](https://github.com/WaterLily-jl/ParametricBodies.jl) and
-[WaterLilyMeshBodies.jl](https://github.com/marinlauber/WaterLilyMeshBodies.jl) work out of the
-box through package extensions, which load when you load those packages.
+Enables partitioned `CoupledSimulations` fluid-structure interaction on top of [WaterLily.jl](https://github.com/WaterLily-jl/WaterLily.jl).
+
+Each time step sub-iterates between a structural solver of your choice and the flow until the interface displacement and force match.
+To accelerate convergence you can choose between constant relaxation and an interface quasi-Newton scheme (IQN-ILS). I greatly recommend the second one.
+The structural solver is not part of the package; you can either use a pre-existing one ([Ferrite.jl](https://github.com/Ferrite-FEM/Ferrite.jl) or [FerriteShells.jl](https://github.com/marinlauber/FerriteShells.jl)), or implement your own, see [Coupling your own body or solver](#coupling-your-own-body-or-solver) below.
 
 ## Usage
 
@@ -61,9 +58,32 @@ Warnings, such as a step that hits `maxiter`, still go to the console.
 
 ## Coupling your own body or solver
 
-Anything case-specific goes in the two callbacks. The package only needs to know how to undo
-a rejected sub-iteration, and the hooks for that dispatch on the body type. To support your
-own body, extend them:
+Coupling your own structural code to WaterLily is relatively straightforward: first, you need to decide how to immerse your geometry. For structural mesh, the ecosystem provides [WaterLilyMeshBodies.jl](https://github.com/marinlauber/WaterLilyMeshBodies.jl) which enables immersing mesh-based bodies, and [ParametricBodies.jl](https://github.com/WaterLily-jl/ParametricBodies.jl) which can be used for parametric geometries. For other representations, you can implement your own body type by subtyping `AbstractBody` and implementing the required callbacks.
+
+Once you decide how to represent your body, you need to implement a few callbacks that the `CoupledSimulation` calls during `sim_step!`. Additionally, you will need to implement a function to transform your structural mesh into the selected body representation. The simplest wat to do that is to transform your mesh into a `GeometryBasics.Mesh` and then use `MeshBody` to wrap it. For example, if you are using a finite element code that provides a mesh representation, you can transform it into a `MeshBody` as follows:
+
+```julia
+using GeometryBasics, WaterLilyMeshBodies
+
+# your FE code provides a mesh representation, e.g. `YourFEACode`
+structure = YourFEACode(...)
+
+# transform the mesh into a GeometryBasics.Mesh
+function vertices(mesh)
+    # extract vertices from your FE code's mesh representation
+end
+function faces(mesh)
+    # extract faces from your FE code's mesh representation
+end
+mesh = GeometryBasics.Mesh(vertices(structure), faces(structure))
+
+# wrap the mesh into a MeshBody
+body = MeshBody(mesh; scale, map, boundary, mem)
+```
+
+Currently, `WaterLilyMeshBodies.jl` provides extension to transform `Ferrite.jl` and `FerriteShells.jl` meshes into `MeshBody` representations directly. If you are using a different structural solver, you will need to implement your own transformation function, see above.
+
+If you decide to implement your own body type because the existing ones do not cover your case, you will need to implement the following callbacks (on top of a `sdf` and a `measure!` function that computes the interface points and forces for `WaterLily`):
 
 ```julia
 import CoupledSimulations: store_body, revert_body, body_pnts, interface_forces!
@@ -78,30 +98,17 @@ function revert_body(body::MyBody, stored)
 end
 ```
 
-- **`store_body` / `revert_body`.** The fallback keeps a reference to the body and puts it
-  back, which is right for an immutable body that `fluid!` replaces wholesale, such as an
-  `AutoBody`. A body mutated *in place* must copy its state: otherwise the checkpoint aliases
-  the arrays the next sub-iteration overwrites, and the revert silently does nothing. Both
-  bodies covered by the extensions are of this kind: `ParametricBody` (its NURBS control
-  points) and `MeshBody` (its mesh and velocity, with the BVH rebuilt on revert).
-- **`body_pnts(body)`** returns the interface points that size `sim.pnts`; a
-  `ParametricBody` returns its control points. The fallback, `zeros(0,0)`, gives the
-  displacement the same `(ndims, Nint)` shape as the forces.
-- **`interface_forces!(body::MyBody, sim, args...)`** writes the load on the body into
-  `sim.forces`, and your `fluid!` calls it as `interface_forces!(sim, args...)`. It is
-  optional: `fluid!` can always fill `sim.forces` directly.
+The role of these functions is to checkpoint and restore the body state, which is necessary for the sub-iteration loop in `sim_step!`. The `store_body` function should return a copy of the body state, while the `revert_body` function should restore the body state from the stored copy.
 
-The structural solver needs nothing beyond `struc.u = (d, v, a)`. Any other state it keeps,
-such as a factorised tangent, lives in your callbacks, and must either be rebuilt on every
-sub-iteration or depend only on the state at the start of the step.
+- **`store_body` / `revert_body`.** The fallback keeps a reference to the body and puts it back. Make sure a body mutated *in place* must copy its state: otherwise the checkpoint aliases the arrays the next sub-iteration overwrites, and the revert does nothing.
+- **`body_pnts(body)`** returns the interface points that size `sim.pnts`. The fallback, `zeros(0,0)`, gives the displacement the same `(ndims, Nint)` shape as the forces.
+- **`interface_forces!(body::MyBody, sim, args...)`** writes the load on the body into `sim.forces`, and your `fluid!` calls it as `interface_forces!(sim, args...)`. It is optional: `fluid!` can always fill `sim.forces` directly.
 
-### MeshBody forces
+The structural solver needs nothing beyond `struc.u = (d, v, a)`. Any other state it keeps, such as a factorised tangent, lives in your package, and must either be rebuilt on every sub-iteration or depend only on the state at the start of the step.
 
-With WaterLilyMeshBodies loaded, `interface_forces!(sim, sf::SurfaceForces)` samples the
-surface pressure and writes the load on the body per triangle, `(3, ntriangles)`.
-`interface_forces!(sim, sf, grid, entities)` instead turns it into consistent nodal loads on
-a Ferrite `grid`, through `WaterLilyMeshBodies.facet_loads`. Both apply the sign for you:
-`surface_pressure!` returns `∮p·n dA`, which is the force on the *fluid*.
+### Surface forces
+
+If you use `WaterLilyMeshBodies`, we provide `interface_forces!(sim, sf::SurfaceForces)` that samples the surface pressure and writes the load on the body per triangle, `(3, ntriangles)`. In case you use a Ferrite-based `MeshBody`, `interface_forces!(sim, sf, grid, entities)` turns it into consistent nodal loads on a Ferrite `grid`, through `WaterLilyMeshBodies.facet_loads`. Both apply the sign for you: `surface_pressure!` returns `∮p·n dA`, which is the force on the *fluid*.
 
 ```julia
 function fluid!(sim, δt)
@@ -113,5 +120,6 @@ end
 
 ## Contributing
 
-Run the tests with `julia --project=. -e 'using Pkg; Pkg.test()'`; the GPU tests run when
-`CUDA.functional()`.
+If you successfully couple your own structural solver to WaterLily, please consider contributing it back to the ecosystem. You can do this by creating an extension that implements the required callbacks and provides the necessary functionality for coupling with WaterLily.
+
+When contributing, please ensure that your code is well-documented and includes tests to verify its correctness. Additionally, provide examples of how to use your structural solver with WaterLily, similar to the examples provided in this repository.

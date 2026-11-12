@@ -3,6 +3,36 @@ using WaterLilyMeshBodies,FerriteShells,CoupledSimulations
 using JLD2,CUDA,WriteVTK,StaticArrays
 using GLMakie,GeometryBasics,Meshing # Meshing: the λ₂ isosurface
 
+# Holzapfel–Gasser–Ogden leaflet, incompressible (Hyperelastic enforces det C = 1), as
+# W = c10(I₁-3) + k1/2k2 Σᵢ (exp(k2⟨I₄ᵢ-1⟩²) - 1), I₄ᵢ = aᵢ·C·aᵢ, fibres in tension only.
+# FerriteShells hands W the Cartesian C, so the two reference fibre directions aᵢ are held
+# per cell, and `cell` must point at the cell being assembled. The tension switch ⟨E⟩ is
+# smoothed over ε, (E+√(E²+ε²))/2: a sharp switch jumps the tangent by k1 at E=0, and the HHT
+# Newton then 2-cycles at ~1e-4 R0 on any fibre sitting there (from t≈0.9 every other step, L=64)
+struct HGO{T}
+    c10::T; k1::T; k2::T; ε::T
+    a::Vector{NTuple{2,Ferrite.Vec{3,T}}}
+    cell::Base.RefValue{Int}
+end
+function (w::HGO)(C)
+    W = w.c10*(tr(C) - 3)
+    for a in w.a[w.cell[]]
+        E = a ⋅ C ⋅ a - 1; E₊ = (E + sqrt(E^2 + w.ε^2))/2
+        W += w.k1/2w.k2*(exp(w.k2*E₊^2) - 1)
+    end
+    W
+end
+# fibres at ±β from the circumferential direction (along ξ, commissure to commissure), in the
+# plane of each reference cell. Ferrite quads number their nodes anticlockwise from (-1,-1).
+function fibres(grid, β)
+    map(grid.cells) do cell
+        x = [Ferrite.Vec{3}(Tuple(grid.nodes[i].x)) for i in cell.nodes]
+        e₁ = normalize(x[2]-x[1] + x[3]-x[4]); n = normalize(e₁ × (x[4]-x[1] + x[3]-x[2]))
+        e₂ = n × e₁
+        (cosd(β)*e₁ + sind(β)*e₂, cosd(β)*e₁ - sind(β)*e₂)
+    end
+end
+
 # three leaflets on a (ξ,η) ∈ [0,3]×[0,1] grid, η=0 the attachment and η=1 the free edge.
 # The attachment is U-shaped on the wall, from x0 at the belly to x0+Hc at the commissures.
 # The free edge sits at x0+H and runs straight from each commissure to the centre, so the
@@ -14,7 +44,7 @@ using GLMakie,GeometryBasics,Meshing # Meshing: the λ₂ isosurface
 # fillet=4, inside the shell's 2-cell half-thickness. Nodes are packed towards mid-leaflet
 # (spacing × ~0.25 over ~±2fillet) so the arc spans several elements: at L=128, nu=24 the 60°
 # kink becomes ≤16° turns, 1.5-cell spacing at the apex, 6.4 at the commissures (5.3 uniform).
-function make_leaflets(;R, x0, Hc, H, g, fillet, nu, nv, E, ν, thk, ρ, T)
+function make_leaflets(;R, x0, Hc, H, g, fillet, nu, nv, c10, k1, k2, β, thk, ρ, T)
     @assert iseven(nu) "the free edge needs a node at mid-leaflet, the apex of the fillet"
     grid2D = Ferrite.generate_grid(Ferrite.Quadrilateral, (3nu,nv), Ferrite.Vec{2}((0.0,0.0)), Ferrite.Vec{2}((3.0,1.0)))
     # attached along the bottom and both commissures of each leaflet
@@ -45,7 +75,7 @@ function make_leaflets(;R, x0, Hc, H, g, fillet, nu, nv, E, ν, thk, ρ, T)
     grid = FerriteShells.shell_grid(grid2D; map=leaflet)
 
     # material model, interpolation space and quadrature rule
-    mat = LinearElastic(E, ν, thk)
+    mat = Hyperelastic(HGO(T(c10), T(k1), T(k2), T(1e-3), fibres(grid, β), Ref(1)), T(thk))
     ip = Lagrange{RefQuadrilateral,1}()
     qr = QuadratureRule{RefQuadrilateral}(3)
     scv = ShellCellValues(qr, ip, ip; mitc=MITC4)
@@ -83,7 +113,7 @@ function assemble_shell!(K, F, d, dh, scv, mat)
     ke, re = zeros(T,n_e,n_e), zeros(T,n_e)
     fill!(F,0); assembler = start_assemble(K,F)
     for cell in CellIterator(dh)
-        fill!(ke,0); fill!(re,0); reinit!(scv,cell)
+        fill!(ke,0); fill!(re,0); reinit!(scv,cell); mat.W.cell[] = cellid(cell)
         u_e = d[shelldofs(cell)]
         membrane_tangent_RM!(ke, scv, u_e, mat); bending_tangent_RM!(ke, scv, u_e, mat)
         membrane_residuals_RM!(re, scv, u_e, mat); bending_residuals_RM!(re, scv, u_e, mat)
@@ -95,7 +125,7 @@ function assemble_shell!(F, d, dh, scv, mat)
     re = zeros(eltype(F),ndofs_per_cell(dh))
     fill!(F,0)
     for cell in CellIterator(dh)
-        fill!(re,0); reinit!(scv,cell)
+        fill!(re,0); reinit!(scv,cell); mat.W.cell[] = cellid(cell)
         u_e = d[shelldofs(cell)]
         membrane_residuals_RM!(re, scv, u_e, mat); bending_residuals_RM!(re, scv, u_e, mat)
         assemble!(F, shelldofs(cell), re)
@@ -104,38 +134,44 @@ end
 
 import WaterLily: sim_step!
 # structural half of the partition: one HHT-α step, by modified Newton on the displacement,
-# the tangent of the step's first sub-iteration is factored into `hht` and reused
-function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=15, tol=1e-6)
+# the tangent of the step's first sub-iteration is factored into `hht` and reused. The HGO
+# tangent is approximate and the fibre switch changes it, so an iteration that cuts ‖R‖ by less
+# than `ρ` refactors the tangent at the current d, kept for the rest of the step
+function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=15, tol=1e-6, ρ=0.5)
     (; u, dh, scv, mat, dbc, M, K, Kt, Fint, Fn) = sim.struc
     d,v,a = u
     fsi.f_ext[fsi.node_dofs] .= sim.forces
     T = eltype(d)
     α = T(α); β,γ = T((1-α)^2/4), T(0.5-α)
     dn,vn,an = copy(d), copy(v), copy(a)
-    if isnothing(hht[])
-        assemble_shell!(K, Fn, dn, dh, scv, mat)
-        Kt.nzval .= M.nzval./(β*Δt^2) .+ (1+α).*K.nzval # M, K and Kt share the dh sparsity
+    cM,cK = 1/(β*Δt^2), 1+α
+    function factor!(F, x) # tangent and internal force at x
+        assemble_shell!(K, F, x, dh, scv, mat)
+        Kt.nzval .= cM.*M.nzval .+ cK.*K.nzval # M, K and Kt share the dh sparsity
         Ferrite.apply!(Kt, dbc) # apply! is ambiguous with WaterLily
         hht[] = lu(Kt)
     end
+    isnothing(hht[]) && factor!(Fn, dn)
     Fint .= Fn
-    R0 = zero(T); converged = false; nit = 0
+    R0 = r = zero(T); converged = false; nit = 0; nref = 0
     for it in 1:maxiter
         nit = it
         it > 1 && assemble_shell!(Fint, d, dh, scv, mat)
         aⁿ = (d .- dn .- Δt.*vn .- Δt^2*(T(0.5)-β).*an) ./ (β*Δt^2)
         R = M*aⁿ .+ (1+α).*Fint .- α.*Fn .- fsi.f_ext
         apply_zero!(R, dbc)
-        it == 1 && (R0 = norm(R))
-        if norm(R) < max(tol, tol*R0)
+        r, rₚ = norm(R), r
+        it == 1 && (R0 = r)
+        if r < max(tol, tol*R0)
             converged = true; break
         end
+        it > 1 && r > ρ*rₚ && (factor!(Fint, d); nref += 1)
         Δd = -(hht[] \ R)
         apply_zero!(Δd, dbc)
         d .+= Δd
     end
     converged || (@warn "HHT Newton did not converge" R0 maxiter; fsi.diag[:hht_fail] += 1)
-    fsi.diag[:hht_it] = nit; fsi.diag[:hht_R0] = R0
+    fsi.diag[:hht_it] = nit; fsi.diag[:hht_R0] = R0; fsi.diag[:hht_R] = r; fsi.diag[:hht_ref] = nref
     fsi.diag[:hht_max] = max(fsi.diag[:hht_max],nit)
     a .= (d .- dn .- Δt.*vn .- Δt^2*(T(0.5)-β).*an) ./ (β*Δt^2)
     v .= vn .+ Δt.*((1-γ).*an .+ γ.*a)
@@ -154,7 +190,7 @@ end
 # Ts: at the structure's vⁿ⁺¹ the light leaflets diverge from the first step
 function fluid!(sim,fsi,δt)
     sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.shell_pts(sim.pnts),fsi.shell_vel((sim.pnts .- fsi.x_n)./δt))
-    sim_step!(sim;remeasure=true)
+    sim_step!(sim;remeasure=true,udf=fsi.udf)
     wipe_interior_p!(sim)
     interface_forces!(sim.body.b,sim,fsi.sf,fsi.grid,fsi.entities)
     sublog(sim,fsi,δt)
@@ -169,7 +205,7 @@ function sublog(sim,fsi,δt)
     δ = maximum(sqrt.(sum(abs2,sim.pnts .- fsi.x_n;dims=1)))           # cells
     f = maximum(sqrt.(sum(abs2,sim.forces;dims=1)))
     p = maximum(sqrt.(sum(abs2,fsi.sf.pressure;dims=2)))                # on one triangle
-    println(io,join((sim_time(sim),δt,d[:sub],d[:hht_it],d[:hht_R0],δ,δ/δt/sim.U,f,norm(sim.forces),
+    println(io,join((sim_time(sim),δt,d[:sub],d[:hht_it],d[:hht_ref],d[:hht_R0],d[:hht_R],δ,δ/δt/sim.U,f,norm(sim.forces),
                      p,clearance(sim,fsi)),", "))
 end
 
@@ -197,12 +233,27 @@ function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rto
     sim.flow.Δt[end] = min(sim.flow.Δt[end],Δt_max); return nit
 end
 
-# systolic inflow, a half-sine of the bulk velocity over T_sys convective times then nothing,
-# with a blunt (r/R)^8 profile as the developing inflow is, scaled to that bulk velocity
-function systole(R::T, cen::T, U::T, L::T, T_sys::T; n=8) where T
-    Ub(t) = t < T_sys*L/U ? U*sin(π*t*U/(L*T_sys)) : zero(t)
-    k = T((n+2)/n)
-    (i,x,t) -> i==1 ? k*Ub(t)*max(zero(t), 1-(hypot(x[2]-cen,x[3]-cen)/R)^n) : zero(t)
+# Pressure-driven, as Bornemann et al. (JFM 2026): the domain is periodic in x and a uniform body
+# force G = Δp/Lx imposes the mean pressure drop over one period, which the valve takes almost
+# all of. The flow rate is an outcome. Δp is a half-sine of peak Δp₀ (over ½ρU²) across systole
+function systole(Δp₀::T, U::T, L::T, Lx::T, T_sys::T) where T
+    G(t) = (τ = t*U/L; τ < T_sys ? Δp₀*U^2/(2Lx)*sin(T(π)*τ/T_sys) : zero(t))
+    G, (i,x,t) -> i==1 ? G(t) : zero(t)
+end
+
+# The fringe ahead of the periodic wrap (Nordström et al. 1999): over [x1,x2] relax u towards the
+# blunt (r/R)^n profile carrying the current flux Q, lateral components to 0, so the jet doesn't
+# re-enter the inlet. The target carries Q, so the fringe adds no net driving. A = the lumen
+# area, from μ₀ on the slice is where Q is measured, set by make_sim
+function fringe(R::T, cen::T, x1::Int, x2::Int, is::Int, λ::T; n=8) where T
+    k = T((n+2)/n); A = Ref{T}(0)
+    function f!(flow,u,t)
+        Q = sum(@view u[is,:,:,1]); Ub = Q/A[]
+        f = flow.f
+        WaterLily.@loop f[Ii] -= λ*sin(T(π)*(loc(Ii,T)[1]-x1)/(x2-x1))^2*(u[Ii] -
+            (last(Ii)==1 ? k*Ub*max(zero(T),1-(hypot(loc(Ii,T)[2]-cen,loc(Ii,T)[3]-cen)/R)^n) : zero(T))) over Ii ∈ CartesianIndices((x1+1:x2+1,axes(f,2),axes(f,3),1:3))
+    end
+    f!, A
 end
 
 # idealised aortic root: a pipe of radius R with three sinuses, one behind each leaflet, from
@@ -235,21 +286,25 @@ end
 # the pipe diameter is L cells, the sinuses (1+sinus)L across at their deepest, and the domain
 # 6L x ((1+sinus)L+16)², periodic in x with the fringe over its last lf·L. Geometry in units of L:
 # attachment belly at x0, commissures at x0+Hc, free edge at x0+H, sinotubular junction stj
-# above it. The structure is given
-# by physical ratios: ρs/ρf, h/L and E/ρf·U², ie. ~1, 0.5mm/25mm, 2MPa/(1060kg/m³·1m²/s²).
+# above it. The structure is given by physical ratios: ρs/ρf and h/L, ie. ~1 and 0.5mm/25mm,
+# and the HGO constants of Auricchio et al. 2014 (as used by Bornemann et al. JFM 2026) in Pa,
+# scaled by P₀ = ρf·U² = 1060kg/m³·1m²/s². β is the angle of each fibre family to the
+# circumferential direction, 60° between the two. Small-strain shear modulus 2c10 ≈ 40kPa,
+# the fibres stiffen exponentially from there (k2), the old linear model had E = 2MPa.
 # With L/U=25ms systole is 0.3s, and ½ρU²≈4mmHg, so Δp₀=5 is a peak gradient of ~20mmHg
-function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, fillet=4.0, sinus=0.4, stj=0.25, nu=12, nv=8, ρs=10.0, hL=0.02, Es=1900.0,
-                  ν=0.45, U=1.0, ρf=1.0, Re=1000, T_sys=12.0, Δp₀=5.0, lf=1.0, λf=0.5,
+function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, fillet=4.0, sinus=0.4, stj=0.25, nu=12, nv=8, ρs=10.0, hL=0.02,
+                  c10=20.1e3, k1=54.62e3, k2=30.86, β=29.88, P₀=1060.0,
+                  U=1.0, ρf=1.0, Re=1000, T_sys=12.0, Δp₀=5.0, lf=1.0, λf=0.5,
                   relax=0.5, maxCol=8,
                   Ts=Float64, T=Float32, backend=Array)
 
     println("Using backend: ",backend,", flow eltype: ",T,", structure eltype: ",Ts)
     R = L/2; nc = round(Int,(1+sinus)*L)+16; cen = nc/2
-    thk = hL*L; ρ = ρs*ρf; E = Es*ρf*U^2
+    thk = hL*L; ρ = ρs*ρf; c10,k1 = (c10,k1) .* (ρf*U^2/P₀)
     println("  L = ",L," cells   h = ",round(thk,sigdigits=3)," cells   μ = ρs·h/ρf·L = ",ρs*hL,
-            "   E·h/ρf·U²·L = ",round(Es*hL,sigdigits=4),"   K_B = ",round(Es*hL^3/12(1-ν^2),sigdigits=4))
+            "   c10/ρf·U² = ",round(c10,sigdigits=4),"   k1/ρf·U² = ",round(k1,sigdigits=4),"   k2 = ",k2,"   β = ",β,"°")
 
-    struc = make_leaflets(;R,x0=x0*L,Hc=Hc*L,H=H*L,g,fillet,nu,nv,E,ν,thk,ρ,T=Ts)
+    struc = make_leaflets(;R,x0=x0*L,Hc=Hc*L,H=H*L,g,fillet,nu,nv,c10,k1,k2,β,thk,ρ,T=Ts)
     grid,dh = struc.grid,struc.dh
     nn = getnnodes(grid)
     node_dofs = WaterLilyMeshBodies.nodal_dofs(dh)
@@ -265,16 +320,19 @@ function make_sim(L=32; x0=1.0, Hc=0.4, H=0.6, g=0.0, fillet=4.0, sinus=0.4, stj
     root,rw = aortic_root(T.((R,cen,x0*L,Hc*L,(x0+H+stj)*L,sinus))...)
     pipe = AutoBody(root)
 
-    sim = CoupledSimulation((6Lg,nc,nc),systole(T.((R,cen,U,L,T_sys))...),Lg; struc, body=pipe ∪ valve,
-                            U=T(U), ν=T(U*L/Re), T, mem=backend, exitBC=true, relax=T(relax),
-                            maxCol, Nint=nn)
+    G,drive = systole(T.((Δp₀,U,L,6Lg,T_sys))...)
+    x1 = round(Int,(6-lf)*L); is = round(Int,L/2) # fringe start, flux slice in the straight inlet
+    udf,A = fringe(T.((R,cen))...,x1,6Lg,is,T(λf))
+    sim = CoupledSimulation((6Lg,nc,nc),(0,0,0),Lg; struc, body=pipe ∪ valve, U=T(U), ν=T(U*L/Re),
+                            g=drive, perdir=(1,), T, mem=backend, relax=T(relax), maxCol, Nint=nn)
+    A[] = sum(@view sim.flow.μ₀[is,:,:,1])
 
     fsi = (; node_dofs, faces, shell_pts, shell_vel, sf=SurfaceForces(valve.body), grid,
              entities=WaterLilyMeshBodies.wetentities(grid), f_ext=zeros(Ts,ndofs(dh)), x_n=zeros(Ts,3,nn),
              edge=findall(nd->nd.x[1] ≈ (x0+H)*L, grid.nodes), # free edge nodes, in ξ order
              R, rw, cen, up=round(Int,(x0-0.5)*L), dn=round(Int,(x0+H+stj+1)*L), G, udf, is, A,
              away=findall(nd->rw(nd.x...)-hypot(nd.x[2],nd.x[3]) > 2, grid.nodes),
-             diag=Dict{Symbol,Any}(:sub=>0,:hht_it=>0,:hht_R0=>0.0,:hht_max=>0,:hht_fail=>0,:io=>devnull))
+             diag=Dict{Symbol,Any}(:sub=>0,:hht_it=>0,:hht_R0=>0.0,:hht_R=>0.0,:hht_ref=>0,:hht_max=>0,:hht_fail=>0,:io=>devnull))
     return sim, fsi
 end
 
@@ -287,11 +345,11 @@ function goa(sim,fsi)
 end
 
 # transvalvular pressure drop over ½ρU², from cross-section means on the pipe core, downstream
-# past the sinus
+# past the sinus. p is periodic, the imposed mean gradient G is added back
 function Δp(sim,fsi)
     c,w = round(Int,fsi.cen)+1, round(Int,fsi.R/2)
     p̄(i) = sum(@view sim.flow.p[i,c-w:c+w,c-w:c+w])/(2w+1)^2
-    2(p̄(fsi.up)-p̄(fsi.dn))/sim.U^2
+    2(p̄(fsi.up)-p̄(fsi.dn)+fsi.G(WaterLily.time(sim.flow))*(fsi.dn-fsi.up))/sim.U^2
 end
 
 # bulk velocity in the straight inlet, over U
@@ -314,10 +372,10 @@ end
 
 # the pipe diameter in cells sets the whole resolution. The drive is the T_sys systole, the run
 # stops at t_end
-L = 128
+L = 64
 T_sys, t_end, dt_print = 12.0, 6.0, 0.05
-sim,fsi = make_sim(L;nu=24,nv=16,ρs=1.0,Re=3500,T_sys,backend=CuArray)
-coupling_logger("valve")
+sim,fsi = make_sim(L;nu=3L÷16,nv=L÷8,ρs=1.0,Re=3500,T_sys,backend=CuArray)
+coupling_logger("valve-L$L")
 
 # every dt_print, the flow (u, p, λ₂ in (U/L)², the distance to pipe ∪ valve) and the leaflet
 # triangles with the load on each, as two vtk time series in vtk_data/. The load is one vector per
@@ -387,7 +445,7 @@ function step!(sim,fsi)
 end
 
 fsi.diag[:io] = open("valve-L$L-sub.csv","w")
-println(fsi.diag[:io],"t, dt, sub, hht_it, hht_R0, dmax, vwall, fmax, fnorm, ftri, gap")
+println(fsi.diag[:io],"t, dt, sub, hht_it, hht_ref, hht_R0, hht_R, dmax, vwall, fmax, fnorm, ftri, gap")
 try
     @time GLMakie.record(fig,video;framerate=30,compression=5) do io
         for (k,tᵢ) in enumerate(tf)
