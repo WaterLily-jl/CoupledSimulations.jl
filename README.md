@@ -1,6 +1,6 @@
 # CoupledSimulations.jl
 
-[![CI](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/CI.yml/badge.svg)](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/CI.yml)
+[![CI](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/ci.yml/badge.svg)](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/ci.yml)
 
 ![heart valve](examples/valve.gif)
 
