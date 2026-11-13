@@ -2,15 +2,28 @@
 
 [![CI](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/ci.yml/badge.svg)](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/ci.yml)
 
+Enables partitioned fluid-structure interaction simulations on top of [WaterLily.jl](https://github.com/WaterLily-jl/WaterLily.jl).
+
+
 ![heart valve](examples/valve.gif)
 
-Enables partitioned `CoupledSimulations` fluid-structure interaction on top of [WaterLily.jl](https://github.com/WaterLily-jl/WaterLily.jl).
 
 Each time step sub-iterates between a structural solver of your choice and the flow until the interface displacement and force match.
 To accelerate convergence you can choose between constant relaxation and an interface quasi-Newton scheme (IQN-ILS). I greatly recommend the second one.
 The structural solver is not part of the package; you can either use a pre-existing one ([Ferrite.jl](https://github.com/Ferrite-FEM/Ferrite.jl) or [FerriteShells.jl](https://github.com/marinlauber/FerriteShells.jl)), or implement your own, see [Coupling your own body or solver](#coupling-your-own-body-or-solver) below.
 
+## Installation
+
+This package is not registered yet. You can install it using:
+
+```julia
+import Pkg
+Pkg.add(url="https://github.com/WaterLily-jl/CoupledSimulations.jl")
+```
+
 ## Usage
+
+To use this package, first import it with `using CoupledSimulations`. Then, create a `CoupledSimulation` instance with the required arguments and define the `structure!` and `fluid!` functions that will be called during each coupling step.
 
 ```julia
 using CoupledSimulations
@@ -45,10 +58,9 @@ the whole state after every rejected sub-iteration. It returns the number of sub
 | `Nint` | `100` | number of interface points, when the body does not define them (see below) |
 | `Tc` | `eltype(struc.u[1])` | precision of the interface and of the checkpoints |
 
-## Logging
+#### Logging
 
-`coupling_logger("name")` writes the pressure solver to `name.log`, exactly as
-`WaterLily.logger` does, and the coupling to `name_coupling.log`, one line per sub-iteration:
+The coupling logger provides detailed information about each sub-iteration of the coupling process. It is useful for debugging and analyzing the convergence behavior of the partitioned simulation. You can enable it by calling `coupling_logger("name")` before starting the simulation loop. `coupling_logger("name")` writes the pressure solver to `name.log`, exactly as `WaterLily.logger` does, and the coupling to `name_coupling.log`, one line per sub-iteration:
 
 ```
 t, Δt, iter, r₂, ‖r‖, floor, converged
