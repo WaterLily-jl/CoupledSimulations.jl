@@ -122,12 +122,6 @@ function fluid!(sim,fsi,δt)
     interface_forces!(sim,fsi.sf,fsi.grid,fsi.entities)
 end
 
-# The pressure inside the body is unconstrained and drifts, so we wipe it for readability.
-function wipe_interior_p!(sim)
-    measure_sdf!(sim.flow.σ,sim.body,sum(sim.flow.Δt);fastd²=16)
-    @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
-end
-
 # fluid only while the structure is held, then the coupled step
 function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true)

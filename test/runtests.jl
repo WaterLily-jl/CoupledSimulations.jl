@@ -50,6 +50,19 @@ const ARRAYS = CUDA.functional() ? (Array,CUDA.CuArray) : (Array,)
         x,a2,b2 = mem(zeros(12)),zero(a),zero(b)
         concatenate!(x,a,b,subs); revert!(x,a2,b2,subs)
         @test a2 ≈ a && b2 ≈ b
+
+        # wipe_interior_p! zeroes p only where sdf < below, the default -1 leaving the band
+        # -1 < sdf < 0 that the surface samplers read
+        R = 8f0; body = AutoBody((x,t)->√sum(abs2,x.-16f0)-R)
+        sim = Simulation((32,32),(1,0),R; body, T=Float32, mem)
+        measure_sdf!(sim.flow.σ,body,0f0;fastd²=16); sdf = Array(sim.flow.σ)
+        inner = CartesianIndices(map(n->2:n-1,size(sdf)))
+        for (below,zeroed) in ((-1,sdf.<-1),(0,sdf.<0))
+            sim.flow.p .= 7f0; wipe_interior_p!(sim; below)
+            p = Array(sim.flow.p)[inner]
+            @test all(p[zeroed[inner]] .== 0) && all(p[.!zeroed[inner]] .== 7)
+        end
+        @test count((-1 .< sdf[inner]) .& (sdf[inner] .< 0)) > 0 # the band is not empty
     end
 end
 

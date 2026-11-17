@@ -9,7 +9,7 @@ using Reexport
 @reexport using WaterLily
 
 include("utils.jl")
-export res,isconverged,resnorm,window_floor!,concatenate!,revert! #,forces!
+export res,isconverged,resnorm,window_floor!,concatenate!,revert!,wipe_interior_p! #,forces!
 
 # custom log level for the coupling, next to WaterLily's `_psolver` (-123)
 _coupling = Logging.LogLevel(-124)

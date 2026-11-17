@@ -156,6 +156,9 @@ generic enough to become a `CoupledSimulation` field, and the answer was no:
   letting `interface_forces!(sim)` find its arguments, was considered and left out.
 - `t_hold`, `t_ramp` — the start-up schedule, case-specific (the cylinder uses a force kick).
 - `tip` — a diagnostic probe.
-The one piece that IS shared is a function: `wipe_interior_p!` (zero the unconstrained,
-drifting pressure inside the body before sampling forces) is copied verbatim in both drivers.
-It is the candidate if anything moves in later, as a WaterLily utility or a `sim_step!` hook.
+The one piece that IS shared is a function, and it has moved in (2026-11-17):
+`wipe_interior_p!(sim; below=-1)` in `utils.jl`, exported, zeroes the unconstrained, drifting
+pressure in cells with sdf < -1 (dropped from the Poisson operator by the μ₀ truncation) before
+the drivers sample forces. The threshold is -1, not 0: the `SurfaceForces` stencil reads the
+band -1 < sdf < 0 at its default offset δ=1, and zeroing it shifted a shell's load by ~1.5%.
+The flexible cylinder keeps its own copy with sdf < 0, since its sampler reads at δ≈0-0.5.

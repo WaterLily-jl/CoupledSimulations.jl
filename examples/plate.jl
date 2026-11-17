@@ -156,12 +156,6 @@ function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=25, tol=1e-6)
     sim.pnts .= d[fsi.node_dofs]
 end
 
-# The pressure inside the plate is unconstrained and drifts, so we wipe it before sampling
-function wipe_interior_p!(sim)
-    measure_sdf!(sim.flow.σ,sim.body,sum(sim.flow.Δt);fastd²=16)
-    @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
-end
-
 # the wall moves at the structure's velocity, not at positions differenced over δt
 function fluid!(sim,fsi,δt)
     sim.body = WaterLilyMeshBodies.update!(sim.body,fsi.faces,fsi.solid_pts(sim.pnts),fsi.solid_vel(sim.struc.u[2][fsi.node_dofs]))

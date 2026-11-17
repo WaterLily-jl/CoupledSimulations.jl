@@ -161,12 +161,6 @@ function structure!(sim, fsi, Δt, hht; ρ∞=0.8, maxiter=25, tol=1e-6)
     sim.pnts .= d[fsi.node_dofs]
 end
 
-# The pressure inside the plate is unconstrained and drifts, so we wipe it before sampling
-function wipe_interior_p!(sim)
-    measure_sdf!(sim.flow.σ,sim.body,sum(sim.flow.Δt);fastd²=16)
-    @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
-end
-
 # the flow sees the body where the scheme has it: the predictor (to n+½) at dⁿ⁺½ moving at
 # (dⁿ⁺¹-dⁿ)/Δt, the corrector at dⁿ⁺¹ moving at the structure's vⁿ⁺¹, and the load is sampled at
 # dⁿ⁺½, where the structure's equation sits

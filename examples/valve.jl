@@ -178,12 +178,6 @@ function structure!(sim, fsi, Δt, hht; α=-0.1, maxiter=15, tol=1e-6, ρ=0.5)
     sim.pnts .= d[fsi.node_dofs]
 end
 
-# The pressure inside the leaflets and the pipe wall is unconstrained and drifts, so we wipe it
-function wipe_interior_p!(sim)
-    measure_sdf!(sim.flow.σ,sim.body,sum(sim.flow.Δt);fastd²=16)
-    @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<0,zero(eltype(sim.flow.p)),sim.flow.p[I])
-end
-
 # fluid half: displacement in, surface load out. The body is pipe ∪ valve, update! only moves
 # the valve, and the load is sampled on the valve alone, after the wipe as the leaflets'
 # samplers reach into the pipe wall. The wall moves at the step's mean velocity, differenced in
@@ -372,7 +366,7 @@ end
 
 # the pipe diameter in cells sets the whole resolution. The drive is the T_sys systole, the run
 # stops at t_end
-L = 128
+L = 64
 T_sys, t_end, dt_print = 12.0, 6.0, 0.05
 sim,fsi = make_sim(L;nu=3L÷16,nv=L÷8,ρs=1.0,Re=3500,T_sys,backend=CuArray)
 coupling_logger("valve-L$L")
