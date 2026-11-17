@@ -24,7 +24,7 @@ function spring_cylinder(k; D=8, Re=100, m_ratio=2, y0=0.1, nsteps=10, QuasiNewt
         sim.pnts[2,1] = d¹
     end
     function fluid!(sim,δt)
-        # the step-average velocity, not the structural vⁿ⁺¹: the latter diverged the valve
+        # the step-average velocity, not the structural vⁿ⁺¹
         yⁿ, yⁿ⁺¹ = sim.dˢ[1], sim.pnts[2,1]
         sim.body = setmap(sim.body; x₀=SA[2D, 2D+yⁿ⁺¹], V=SA[zero(yⁿ⁺¹), (yⁿ⁺¹-yⁿ)/δt])
         measure!(sim) # at sum(Δt) = tⁿ+δt, the end of the step
