@@ -1,30 +1,33 @@
 """
     QuasiNewton
 """
-struct IQNCoupling{T,Vf<:AbstractArray{T},Mf<:AbstractArray{T}} <: AbstractCoupling
+struct IQNCoupling{T,Vf<:AbstractVector{T},Mf<:AbstractMatrix{T},P<:AbstractPreconditionner,
+                   QRf<:QRFactorization{T},S<:Tuple} <: AbstractCoupling
     ω :: T                 # intial relaxation
     x :: Vf                # primary variable
     x̃ :: Vf                # old solver iter (not relaxed)
     r :: Vf                # primary residual
     V :: Mf                # primary residual difference
     W :: Mf                # primary variable difference
-    c :: AbstractArray{T}  # least-square coefficients
-    P :: AbstractPreconditionner    # preconditionner
-    QR :: QRFactorization  # QR factorization
-    subs :: Tuple          # (primary range, secondary range) into the flat coupling vector
+    c :: Vf                # least-square coefficients
+    P :: P                 # preconditionner
+    QR :: QRf              # QR factorization
+    subs :: S              # (primary range, secondary range) into the flat coupling vector
     iter :: Dict{Symbol,Int64}      # iteration counter #### origin: Int16
     r₀ :: Base.RefValue{T}          # residual this time window started from, for `rtol`
-    function IQNCoupling(z::AbstractVector{T};relax=0.5f0,maxCol::Integer=100,
+    function IQNCoupling(z::AbstractVector{T};relax=0.5,maxCol::Integer=100,
                          Preconditionner=ResidualSum,subs=(),mem=Array) where T
         N = length(z); M = min(N÷3,maxCol) ###
-        x,r =         zeros(T,N) |> mem,     zeros(T,N) |> mem
+        x,x̃,r =  zeros(T,N) |> mem, zeros(T,N) |> mem, zeros(T,N) |> mem
+        copyto!(x,z) # `z` is the initial guess, and may live on another device
         V, W, c = zeros(T,(N,M)) |> mem, zeros(T,(N,M)) |> mem, zeros(T,M) |> mem
-        new{T,typeof(z),typeof(V)}(relax,z,x,r,V,W,c,Preconditionner(N;T=T,mem=mem),
-                                    QRFactorization(V,0,0;f=mem),subs,Dict(:k=>0,:first=>1),Ref(zero(T)))
+        P, QR = Preconditionner(N;T,mem), QRFactorization(V,0,0;f=mem)
+        new{T,typeof(x),typeof(V),typeof(P),typeof(QR),typeof(subs)}(T(relax),x,x̃,r,V,W,c,P,QR,subs,
+                                                                     Dict(:k=>0,:first=>1),Ref(zero(T)))
     end
 end
 function IQNCoupling(primary::AbstractArray{T},secondary::AbstractArray{T};
-                     relax::T=0.5f0,maxCol::Integer=100,mem=Array) where T
+                     relax=0.5,maxCol::Integer=100,mem=Array) where T
     Na,Nb = length(primary),length(secondary)
     subs = (1:Na, Na+1:Na+Nb)
     x⁰ = zeros(T,Na+Nb)
