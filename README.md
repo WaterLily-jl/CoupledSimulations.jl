@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/ci.yml/badge.svg)](https://github.com/WaterLily-jl/CoupledSimulations.jl/actions/workflows/ci.yml)
 
-Enables partitioned fluid-structure interaction simulations on top of [WaterLily.jl](https://github.com/WaterLily-jl/WaterLily.jl).
+Differentiable partitioned fluid-structure interaction simulations on top of [WaterLily.jl](https://github.com/WaterLily-jl/WaterLily.jl).
 
 
 ![heart valve](examples/valve.gif)
@@ -70,9 +70,10 @@ Warnings, such as a step that hits `maxiter`, still go to the console.
 
 ## Coupling your own body or solver
 
-Coupling your own structural code to WaterLily is relatively straightforward: first, you need to decide how to immerse your geometry. For structural mesh, the ecosystem provides [WaterLilyMeshBodies.jl](https://github.com/marinlauber/WaterLilyMeshBodies.jl) which enables immersing mesh-based bodies, and [ParametricBodies.jl](https://github.com/WaterLily-jl/ParametricBodies.jl) which can be used for parametric geometries. For other representations, you can implement your own body type by subtyping `AbstractBody` and implementing the required callbacks.
+Coupling your own structural code to WaterLily is relatively straightforward: first, you need to decide how to immerse your geometry. For simple cases under rigid body motion, `AutoBody` and `RigidMap` can be used with your own time-integration of the equations of motion, see the [cylinder](examples/spring_cylinder_ad.jl) example. For flexible structures, the ecosystem provides [WaterLilyMeshBodies.jl](https://github.com/marinlauber/WaterLilyMeshBodies.jl) which enables immersing mesh-based bodies, and [ParametricBodies.jl](https://github.com/WaterLily-jl/ParametricBodies.jl) which can be used for parametric geometries. For other representations, you can implement your own body type by subtyping `AbstractBody` and implementing the required callbacks.
 
-Once you decide how to represent your body, you need to implement a few callbacks that the `CoupledSimulation` calls during `sim_step!`. Additionally, you will need to implement a function to transform your structural mesh into the selected body representation. The simplest wat to do that is to transform your mesh into a `GeometryBasics.Mesh` and then use `MeshBody` to wrap it. For example, if you are using a finite element code that provides a mesh representation, you can transform it into a `MeshBody` as follows:
+Once you decide how to represent your body, you need to implement a few callbacks that the `CoupledSimulation` calls during `sim_step!`. For a `RigidMap` this is a simple case since you just need to provide a `structure!` and `fluid!` function to update the state of each sub-problem.
+For flexible structures, you will need to implement a function to transform your structural mesh into the selected body representation. The simplest way to do that is to transform your mesh into a `GeometryBasics.Mesh` and then use `MeshBody` to wrap it. For example, if you are using a finite element code that provides a mesh representation, you can transform it into a `MeshBody` as follows:
 
 ```julia
 using GeometryBasics, WaterLilyMeshBodies
@@ -129,6 +130,46 @@ function fluid!(sim, δt)
     interface_forces!(sim, sf, grid, entities)
 end
 ```
+
+## Automatic differentiation
+
+A coupled simulation can be differentiated with [ForwardDiff.jl](https://github.com/JuliaDiff/ForwardDiff.jl). The flow, the structure, the interface and the coupling all take their element type from the parameter you differentiate with respect to, so a `Dual` carries the derivative through every sub-iteration, every `revert!` and the IQN least squares.
+
+The example below ([`examples/spring_cylinder_ad.jl`](examples/spring_cylinder_ad.jl)) releases a cylinder on a spring from an offset into a cross flow, `m ÿ + k y = F_y`, and computes the derivative of its displacement after 10 coupled steps with respect to the stiffness `k`:
+
+```julia
+using CoupledSimulations, ForwardDiff, StaticArrays
+
+function spring_cylinder(k; D=8, Re=100, m_ratio=2, y0=0.1, nsteps=10, atol=1e-8, ptol=1e-9)
+    T = typeof(k)                                   # Float64, or a Dual under ForwardDiff
+    R = D/2; m = T(m_ratio*π*R^2)
+    struc = (u=(T[y0*D], T[0], T[0]),)
+    body = AutoBody((x,t)->√sum(abs2,x)-R, RigidMap(SA{T}[2D, 2D+y0*D]))
+    sim = CoupledSimulation((6D,4D),(1,0),D; body, struc, Nint=1, ν=D/Re, T, relax=0.5)
+    function structure!(sim,δt)                     # Newmark, average acceleration
+        d,v,a = sim.struc.u; F = sim.forces[2,1]; β = δt^2/4
+        d¹ = (d[1] + δt*v[1] + β*(a[1] + F/m))/(1 + k*β/m); a¹ = (F - k*d¹)/m
+        v[1] += δt/2*(a[1]+a¹); a[1] = a¹; d[1] = d¹
+        sim.pnts[2,1] = d¹
+    end
+    function fluid!(sim,δt)
+        yⁿ, yⁿ⁺¹ = sim.dˢ[1], sim.pnts[2,1]
+        sim.body = setmap(sim.body; x₀=SA[2D, 2D+yⁿ⁺¹], V=SA[zero(yⁿ⁺¹), (yⁿ⁺¹-yⁿ)/δt])
+        measure!(sim)
+        mom_step!(sim.flow, sim.pois; poisson_kwargs=(tol=ptol, itmx=200))
+        sim.forces[:,1] .= -WaterLily.total_force(sim)   # the force on the body
+    end
+    for _ in 1:nsteps; sim_step!(sim, structure!, fluid!; atol); end
+    return sim.struc.u[1][1]
+end
+
+ForwardDiff.derivative(spring_cylinder, 2.0)        # -0.0391932244, central FD: -0.0391932239
+```
+
+Things to keep in mind:
+- **Build everything from the parameter's type.** Pass `T=typeof(k)` to the flow and allocate the structural state in `T`; the interface follows `eltype(struc.u[1])`.
+- **`RigidMap` needs a WaterLily with the Dual-time fix** (branch `fix/rigidmap-dual-time`). Before it, the map took the flow's `Dual` time for its own velocity seed and `measure!` failed under AD. An `AutoBody` with a closure map works with any version.
+- **Converge the solvers tightly.** ForwardDiff differentiates the iterations, and only the primal is checked for convergence. At WaterLily's default pressure tolerance (`2e-3`) the number of Poisson iterations changes with `k`, so `y(k)` is only piecewise smooth and the derivative is ~0.3% off; at `tol=1e-9` AD and finite differences agree to ~1e-8. The same goes for a loose coupling `atol`.
 
 ## Contributing
 
