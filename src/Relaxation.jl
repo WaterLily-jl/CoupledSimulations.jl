@@ -4,20 +4,21 @@
 Standard Relaxation coupling scheme for implicit fluid-structure interaction simulations.
 
 """
-struct Relaxation{T,Vf<:AbstractArray{T}} <: AbstractCoupling
+struct Relaxation{T,Vf<:AbstractVector{T},S<:Tuple} <: AbstractCoupling
     ω :: T    # relaxation parameter
     x :: Vf   # vector of coupling variable
     r :: Vf   # vector of rediuals
-    subs :: Tuple # indices
+    subs :: S # indices
     r₀ :: Base.RefValue{T} # residual this time window started from, for `rtol`
     function Relaxation(z::AbstractVector{T};relax=0.5,subs=(),mem=Array) where T
         N = length(z)
         x⁰,r = zeros(T,N) |> mem, zeros(T,N) |> mem
-        new{T,typeof(x⁰)}(relax,x⁰,r,subs,Ref(zero(T)))
+        copyto!(x⁰,z) # `z` is the initial guess, and may live on another device
+        new{T,typeof(x⁰),typeof(subs)}(T(relax),x⁰,r,subs,Ref(zero(T)))
     end
 end
 function Relaxation(primary::AbstractArray{T},secondary::AbstractArray{T};
-                    relax::T=0.5,mem=Array,maxCol=nothing) where T
+                    relax=0.5,mem=Array,maxCol=nothing) where T
     Na,Nb = length(primary),length(secondary)
     subs = (1:Na, Na+1:Na+Nb)
     x = zeros(T,Na+Nb)

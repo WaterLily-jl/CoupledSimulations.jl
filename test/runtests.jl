@@ -7,6 +7,7 @@ import WaterLilyMeshBodies
 using WaterLilyMeshBodies: MeshBody
 import ImplicitBVH
 using CUDA
+using ForwardDiff
 
 # CuArray is only exercised if a functional GPU is available; CI without a GPU just runs Array
 const ARRAYS = CUDA.functional() ? (Array,CUDA.CuArray) : (Array,)
@@ -372,6 +373,45 @@ end
     second = sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30)
     @test second <= first
     @test sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30, reuse=false) < 30
+end
+
+@testset "ForwardDiff" begin
+    # every scheme carries a `Dual` through the fixed point: x* = (I-A)⁻¹(p c), ∂x*/∂p = (I-A)⁻¹c
+    N = 12
+    A = fill(0.02,N,N); for i in 1:N; A[i,i]=0.5; end; for i in 1:2:N; A[i,i+1]=A[i+1,i]=0.1; end
+    c = collect(1.0:N)./6
+    for (mk,maxiter) in ((z->Relaxation(z;relax=0.1),3000), (z->IQNCoupling(z;relax=0.1,maxCol=10),50))
+        xp(p) = fixedpoint((A,zeros(N),p.*c), mk(zeros(typeof(p),N)); maxiter)[2]
+        @test ForwardDiff.derivative(xp, 1.0) ≈ (I-A)\c atol=1e-6
+    end
+
+    # through `sim_step!` and a real flow: a cylinder on a spring in heave (Newmark), released
+    # from an offset; ∂y/∂k after a few steps against central differences. The pressure solve
+    # is converged tightly, else its iteration count makes y(k) piecewise and FD meaningless.
+    # The full case, with a `RigidMap`, is `examples/spring_cylinder_ad.jl`; this one keeps a
+    # closure until a WaterLily release has the `RigidMap` Dual-time fix
+    function spring_cylinder(k; D=8, nsteps=3)
+        T = typeof(k); R = D/2; m = T(2π*R^2)
+        body(yⁿ,yⁿ⁺¹,tⁿ,δt) = AutoBody((x,t)->√sum(abs2,x)-R, (x,t)->x-SA[2D, 2D+yⁿ+(t-tⁿ)*(yⁿ⁺¹-yⁿ)/δt])
+        sim = CoupledSimulation((6D,4D),(1,0),D; body=body(T(D/10),T(D/10),0,1), Nint=1, ν=D/100, T,
+                                struc=(u=(T[D/10], T[0], T[0]),), relax=0.5)
+        function structure!(sim,δt)
+            d,v,a = sim.struc.u; F = sim.forces[2,1]; β = δt^2/4
+            d¹ = (d[1] + δt*v[1] + β*(a[1] + F/m))/(1 + k*β/m); a¹ = (F - k*d¹)/m
+            v[1] += δt/2*(a[1]+a¹); a[1] = a¹; d[1] = d¹; sim.pnts[2,1] = d¹
+        end
+        function fluid!(sim,δt) # `time`, not `sum(Δt)`: Δt[end] is the step about to be taken
+            tⁿ = WaterLily.time(sim); sim.body = body(sim.dˢ[1], sim.pnts[2,1], tⁿ, δt)
+            measure!(sim, tⁿ+δt); mom_step!(sim.flow, sim.pois; poisson_kwargs=(tol=1e-9, itmx=200))
+            sim.forces[:,1] .= -WaterLily.total_force(sim)
+        end
+        for _ in 1:nsteps; sim_step!(sim, structure!, fluid!; atol=1e-10); end
+        return sim.struc.u[1][1]
+    end
+    k₀, h = 2.0, 1e-4
+    dy_fd = (spring_cylinder(k₀+h) - spring_cylinder(k₀-h))/2h
+    @test ForwardDiff.derivative(spring_cylinder, k₀) ≈ dy_fd rtol=1e-6
+    @test !iszero(dy_fd)
 end
 
 # InterfaceAdvection is not registered, so this only runs where it is installed

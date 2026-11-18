@@ -7,14 +7,14 @@ using Logging
 Strcuture to hold the facorisation of the coupling matrices.
 """
 # @TODO make it immutable 
-struct QRFactorization{T}
-    Q :: AbstractMatrix{T} # N×M, potentially GPU-resident (N can be large)
+struct QRFactorization{T,Mf<:AbstractMatrix{T}}
+    Q :: Mf                # N×M, potentially GPU-resident (N can be large)
     R :: Matrix{T}         # M×M dense triangular bookkeeping; kept on the CPU regardless of `f`
     dims :: Vector{Int} # cols and rows that we actually use, store on the CPU (rows is the interface size, past Int16 for a 6k-node shell)
     function QRFactorization(V::AbstractMatrix{T}, cols, rows; f=Array) where T
         N,M = size(V)
         Q, R = zeros(T,(N,M)) |> f, zeros(T,(M,M))
-        new{T}(Q, R, [cols, rows])
+        new{T,typeof(Q)}(Q, R, [cols, rows])
     end
 end
 """
@@ -25,7 +25,7 @@ The singularity limit sets the threshold for the ratio of the orthogonalized vec
 """
 function QRFactorization(V::AbstractMatrix{T},singularityLimit::T) where T
     QR = QRFactorization(V, 0, 0);
-    delIndices=[];
+    delIndices=Int[];
     for i in 1:size(V,2)
         inserted = insertColumn!(QR, QR.dims[1]+1, V[:,i], singularityLimit)
         if !inserted
@@ -40,8 +40,8 @@ end
 Compute the QR facorisation of `V` for a given singularity limit and delete the column of
 `V` and `W` that do not pass the threshold criterion.
 """
-function apply_QR!(QR::QRFactorization{T}, V, W, _col; singularityLimit::T=1e-2) where T
-    delIndices=[]; QR.dims .= 0
+function apply_QR!(QR::QRFactorization{T}, V, W, _col; singularityLimit::T=T(1e-2)) where T
+    delIndices=Int[]; QR.dims .= 0
     _col = min(_col,size(V,2))
     for i in 1:_col
         # recomputing the QR factorization every time
@@ -226,7 +226,7 @@ end
 
 function backsub(A,b)
     n = size(A,2)
-    x = zeros(n)
+    x = zeros(promote_type(eltype(A),eltype(b)),n)
     x[n] = b[n]/A[n,n]
     for i in n-1:-1:1
         x[i] = ( b[i] - sum(A[i,j]*x[j] for j in i+1:n)) / A[i,i]

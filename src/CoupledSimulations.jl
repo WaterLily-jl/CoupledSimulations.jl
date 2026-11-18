@@ -109,22 +109,23 @@ any `AbstractSimulation` with a `flow`, `pois` and `body`, eg. a `BiotSimulation
 `TwoPhaseSimulation`, and its own `sim_step!` advances it. The second form builds a plain
 `WaterLily.Simulation` from the same inputs.
 """
-mutable struct CoupledSimulation{S<:AbstractSimulation} <: AbstractSimulation
+mutable struct CoupledSimulation{S<:AbstractSimulation,St,C<:AbstractCoupling,Mc<:AbstractMatrix,
+                                 Ac<:AbstractArray,U<:AbstractArray,P<:AbstractArray,F} <: AbstractSimulation
     sim :: S
-    struc # :: AbstractFEOperator
-    cpl :: AbstractCoupling
-    # coupling variables
-    forces :: AbstractArray
-    pnts :: AbstractArray
+    struc :: St # any object exposing `.u = (d, v, a)`
+    cpl :: C
+    # coupling variables, on the CPU
+    forces :: Mc
+    pnts :: Mc
     # storage for iterations
-    uˢ :: AbstractArray
-    pˢ :: AbstractArray
-    fˢ # extra flow state from `store_flow`, eg. a volume fraction
+    uˢ :: U
+    pˢ :: P
+    fˢ :: F # extra flow state from `store_flow`, eg. a volume fraction
     nˢ :: NTuple{2,Int} # lengths of the Δt and Poisson histories
-    dˢ :: AbstractArray
-    vˢ :: AbstractArray
-    aˢ :: AbstractArray
-    bˢ # checkpointed body state; type depends on the `AbstractBody` subtype
+    dˢ :: Ac
+    vˢ :: Ac
+    aˢ :: Ac
+    bˢ # checkpointed body state; untyped, as `sim.body` is: a body may be replaced by another type
     function CoupledSimulation(sim::AbstractSimulation; struc, QuasiNewton=true, relax=0.1f0, maxCol=10,
                                Nint=100, Tc=eltype(struc.u[1]))
         # storage arrays for iterations, mem is sorted
@@ -144,13 +145,12 @@ mutable struct CoupledSimulation{S<:AbstractSimulation} <: AbstractSimulation
         Nn == (0,0) && (Nn = (ndims(sim.flow.p),Nint))
         dˢ, vˢ, aˢ = zeros(Tc,Ns) |> Array, zeros(Tc,Ns) |> Array, zeros(Tc,Ns) |> Array
         pnts = zeros(Tc,Nn) |> Array
-        # `relax::T` on both coupling constructors is a strict assertion, not a converting
-        # default, so a Float32 `relax` against a Float64 interface is a TypeError. The
-        # coupling's own eltype is the one that matters; coerce rather than make every
-        # caller match it by hand.
-        cpl = QuasiNewton ? IQNCoupling(pnts,force;relax=Tc(relax),maxCol) :
-                            Relaxation(pnts,force;relax=Tc(relax))
-        new{typeof(sim)}(sim,struc,cpl,force,pnts,uˢ,pˢ,store_flow(sim),(0,0),dˢ,vˢ,aˢ,nothing)
+        # the coupling constructors convert `relax` to the interface's eltype themselves
+        cpl = QuasiNewton ? IQNCoupling(pnts,force;relax,maxCol) :
+                            Relaxation(pnts,force;relax)
+        fˢ = store_flow(sim)
+        new{typeof(sim),typeof(struc),typeof(cpl),typeof(pnts),typeof(dˢ),typeof(uˢ),typeof(pˢ),typeof(fˢ)}(
+            sim,struc,cpl,force,pnts,uˢ,pˢ,fˢ,(0,0),dˢ,vˢ,aˢ,nothing)
     end
 end
 CoupledSimulation(args...; struc, QuasiNewton=true, mem=Array, relax=0.1f0, maxCol=10, Nint=100,
@@ -262,8 +262,11 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0
                    maxiter=25, reuse=true)
     store!(sim); new_window!(sim.cpl)
     reuse || reset_window!(sim.cpl)
+    # the structure's precision or the flow's, whichever is wider: a Float32 flow hands a
+    # Float64 structure a Float64 δt, and a `Dual` flow (ForwardDiff) keeps its partials
+    Tδt = promote_type(eltype(sim.pnts), eltype(sim.flow.Δt))
     for iter in 1:maxiter
-        δt = Float64(sim.flow.Δt[end])      # read HERE, see the note above
+        δt = Tδt(sim.flow.Δt[end])          # read HERE, see the note above
         structure!(sim, δt)
         fluid!(sim, δt)
         @cplog "$(sim_time(sim)), $δt, $iter"
