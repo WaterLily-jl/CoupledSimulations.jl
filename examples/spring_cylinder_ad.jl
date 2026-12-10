@@ -27,8 +27,8 @@ function spring_cylinder(k; D=8, Re=100, m_ratio=2, y0=0.1, nsteps=10, QuasiNewt
         # the step-average velocity, not the structural vⁿ⁺¹
         yⁿ, yⁿ⁺¹ = sim.dˢ[1], sim.pnts[2,1]
         sim.body = setmap(sim.body; x₀=SA[2D, 2D+yⁿ⁺¹], V=SA[zero(yⁿ⁺¹), (yⁿ⁺¹-yⁿ)/δt])
-        measure!(sim) # at sum(Δt) = tⁿ+δt, the end of the step
-        mom_step!(sim.flow, sim.pois; poisson_kwargs=(tol=ptol, itmx=200))
+        measure!(sim) # at time(sim)+δt, the end of the step
+        sim_step!(sim; remeasure=false, poisson_kwargs=(tol=ptol, itmx=200))
         sim.forces[:,1] .= -WaterLily.total_force(sim) # `total_force` is the force on the fluid
     end
     iters = [sim_step!(sim, structure!, fluid!; atol) for _ in 1:nsteps]

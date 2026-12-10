@@ -281,10 +281,10 @@ data = Tuple{Float64,Float64,Float64,Float64,Float64,Int}[]
     for tᵢ in range(25/750,25;length=750)
         while sim_time(sim) < tᵢ
             nit = sim_step!(sim,fsi)
-            (sim.flow.Δt[end]==0 || !isfinite(sim.flow.Δt[end])) && error("diverged at t=$(sim_time(sim))")
+            (sim.clock.Δt==0 || !isfinite(sim.clock.Δt)) && error("diverged at t=$(sim_time(sim))")
             push!(data,(sim_time(sim),coeffs(sim,fsi)...,δmax(sim,fsi),nit))
         end
-        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), C=",
+        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.clock.Δt,digits=2)), C=",
                 round.(data[end][2:4],digits=3),", δ/h=",round(data[end][5],digits=4),", nit=",data[end][6],
                 ", refactors=",fsi.refactor[])
         viz_step!(fig,sim,sim_time(sim)); kite[] = body_mesh(sim.body.body)
