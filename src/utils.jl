@@ -57,7 +57,7 @@ end
 Zero the pressure in the cells whose signed distance to the body is under `below`.
 """
 function wipe_interior_p!(sim; below=-1)
-    measure_sdf!(sim.flow.σ,sim.body,sum(sim.flow.Δt);fastd²=16)
+    measure_sdf!(sim.flow.σ,sim.body,WaterLily.time(sim)+sim.clock.Δt;fastd²=16)
     T = eltype(sim.flow.p); b = T(below)
     @inside sim.flow.p[I] = ifelse(sim.flow.σ[I]<b,zero(T),sim.flow.p[I])
 end

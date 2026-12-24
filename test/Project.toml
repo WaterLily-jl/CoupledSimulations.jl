@@ -7,3 +7,9 @@ ParametricBodies = "06905c2e-4b4a-4765-8bb9-c6b6b2b99b1d"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 WaterLilyMeshBodies = "634e6054-d510-4276-b3a3-6481ab5b18dc"
+
+# Temporary: drop once ImplicitBVH is released with AcceleratedKernels 0.5 (StellaOrg/ImplicitBVH.jl#24)
+# and WaterLilyMeshBodies 0.3.0 is registered. Sources of a dependency are not inherited, so both are needed.
+[sources]
+ImplicitBVH = {url = "https://github.com/StellaOrg/ImplicitBVH.jl", rev = "main"}
+WaterLilyMeshBodies = {url = "https://github.com/WaterLily-jl/WaterLilyMeshBodies.jl", rev = "master"}

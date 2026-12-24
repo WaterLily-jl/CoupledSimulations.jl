@@ -2,6 +2,7 @@ using Test
 using LinearAlgebra
 using StaticArrays
 using CoupledSimulations
+using CoupledSimulations: update! # CUDA.jl 6.5 exports an update! too
 using ParametricBodies: BSplineCurve,NurbsCurve,DynamicNurbsBody
 import WaterLilyMeshBodies
 using WaterLilyMeshBodies: MeshBody
@@ -193,19 +194,19 @@ end
         # set the state to checkpoint
         sim.flow.u .= 1; sim.flow.p .= 2
         sim.struc.u[1] .= 3; sim.struc.u[2] .= 4; sim.struc.u[3] .= 5
-        Δt0,pnts0 = copy(sim.flow.Δt),copy(sim.body.curve.pnts)
+        clock0,pnts0 = sim.clock,copy(sim.body.curve.pnts)
         store!(sim)
 
         # perturb everything, as a rejected FSI sub-iteration would
         sim.flow.u .= 10; sim.flow.p .= 20
         sim.struc.u[1] .= 30; sim.struc.u[2] .= 40; sim.struc.u[3] .= 50
-        push!(sim.flow.Δt,0.1f0); push!(sim.pois.n,5); push!(sim.pois.n,5)
+        sim.clock = WaterLily.tick(sim.clock,0.1f0); push!(sim.pois.n,5); push!(sim.pois.n,5)
         sim.body = DynamicNurbsBody(NurbsCurve(9 .*pnts0,curve.knots,curve.wgts))
 
         revert!(sim)
         @test all(==(1),sim.flow.u) && all(==(2),sim.flow.p)
         @test all(==(3),sim.struc.u[1]) && all(==(4),sim.struc.u[2]) && all(==(5),sim.struc.u[3])
-        @test sim.flow.Δt == Δt0 && isempty(sim.pois.n)
+        @test sim.clock == clock0 && isempty(sim.pois.n)
         @test sim.body.curve.pnts ≈ pnts0
     end
 end
@@ -328,10 +329,10 @@ end
     Ms, p0, Kf, f0 = 0.5, 1.0, -0.4, 2.0
     pstar = (Ms*f0 + p0)/(1 - Ms*Kf); fstar = Kf*pstar + f0
 
-    # the bookkeeping a real flow step leaves behind and `revert!` pops back off: one Δt
-    # and two Poisson iteration counts. A `fluid!` that skips it underflows `revert!`.
+    # the bookkeeping a real flow step leaves behind and `revert!` undoes: one clock tick
+    # and two Poisson iteration counts. A `fluid!` that skips the counts underflows `revert!`.
     function fake_flow!(sim)
-        push!(sim.flow.Δt, sim.flow.Δt[end]); push!(sim.pois.n, 2); push!(sim.pois.n, 2)
+        sim.clock = WaterLily.tick(sim.clock, sim.clock.Δt); push!(sim.pois.n, 2); push!(sim.pois.n, 2)
     end
     structure!(sim,δt) = (sim.pnts .= Ms .* sim.forces .+ p0)
     fluid!(sim,δt) = (fake_flow!(sim); sim.forces .= Kf .* sim.pnts .+ f0)
@@ -340,12 +341,12 @@ end
     mk() = CoupledSimulation((16,16),(1f0,0f0),8f0; body=sphere(8f0), struc, T=Float32, Nint=4)
 
     sim = mk()
-    nΔt = length(sim.flow.Δt)
+    it₀ = sim.clock.it
     it = sim_step!(sim, structure!, fluid!; atol=1e-10, maxiter=30)
     @test it isa Int && 1 < it < 30                     # converged, and not on the first try
     @test all(≈(pstar), sim.pnts) && all(≈(fstar), sim.forces)
     # exactly one accepted flow step survives: every rejected sub-iteration was reverted
-    @test length(sim.flow.Δt) == nΔt + 1
+    @test sim.clock.it == it₀ + 1
     @test length(sim.pois.n) == 2
 
     # a cap is a warning and a returned count, not a throw
@@ -393,16 +394,16 @@ end
     function spring_cylinder(k; D=8, nsteps=3)
         T = typeof(k); R = D/2; m = T(2π*R^2)
         body(yⁿ,yⁿ⁺¹,tⁿ,δt) = AutoBody((x,t)->√sum(abs2,x)-R, (x,t)->x-SA[2D, 2D+yⁿ+(t-tⁿ)*(yⁿ⁺¹-yⁿ)/δt])
-        sim = CoupledSimulation((6D,4D),(1,0),D; body=body(T(D/10),T(D/10),0,1), Nint=1, ν=D/100, T,
+        sim = CoupledSimulation((6D,4D),(1,0),D; body=body(T(D/10),T(D/10),zero(T),one(T)), Nint=1, ν=D/100, T,
                                 struc=(u=(T[D/10], T[0], T[0]),), relax=0.5)
         function structure!(sim,δt)
             d,v,a = sim.struc.u; F = sim.forces[2,1]; β = δt^2/4
             d¹ = (d[1] + δt*v[1] + β*(a[1] + F/m))/(1 + k*β/m); a¹ = (F - k*d¹)/m
             v[1] += δt/2*(a[1]+a¹); a[1] = a¹; d[1] = d¹; sim.pnts[2,1] = d¹
         end
-        function fluid!(sim,δt) # `time`, not `sum(Δt)`: Δt[end] is the step about to be taken
+        function fluid!(sim,δt) # the step runs from `time(sim)` over `δt`, which is `sim.clock.Δt`
             tⁿ = WaterLily.time(sim); sim.body = body(sim.dˢ[1], sim.pnts[2,1], tⁿ, δt)
-            measure!(sim, tⁿ+δt); mom_step!(sim.flow, sim.pois; poisson_kwargs=(tol=1e-9, itmx=200))
+            measure!(sim, tⁿ+δt); sim_step!(sim; remeasure=false, poisson_kwargs=(tol=1e-9, itmx=200))
             sim.forces[:,1] .= -WaterLily.total_force(sim)
         end
         for _ in 1:nsteps; sim_step!(sim, structure!, fluid!; atol=1e-10); end
@@ -432,10 +433,10 @@ if !isnothing(Base.find_package("InterfaceAdvection"))
         # a step, reverted and repeated, must reproduce the same step exactly: the volume
         # fraction is the only two-phase state that survives a step
         ref = mk(); sim_step!(ref; remeasure=true); sim_step!(ref; remeasure=true)
-        store!(sim); nΔt, nn = length(sim.flow.Δt), length(pois_n(sim.pois))
+        store!(sim); clk, nn = sim.clock, length(pois_n(sim.pois))
         sim_step!(sim; remeasure=true); sim.intf.f .= 0.5f0
         revert!(sim)
-        @test length(sim.flow.Δt) == nΔt && length(pois_n(sim.pois)) == nn
+        @test sim.clock == clk && length(pois_n(sim.pois)) == nn
         sim_step!(sim; remeasure=true)
         @test sim.intf.f == ref.intf.f && sim.flow.u == ref.flow.u && sim.flow.p == ref.flow.p
     end

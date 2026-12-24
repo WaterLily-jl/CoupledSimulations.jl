@@ -126,7 +126,7 @@ end
 function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true)
     if sim_time(sim) < fsi.t_hold
-        fluid!(sim,fsi,Float64(sim.flow.Δt[end])) # keeps a live force predictor
+        fluid!(sim,fsi,Float64(sim.clock.Δt)) # keeps a live force predictor
         wipe_interior_p!(sim); return 0
     end
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
@@ -248,7 +248,7 @@ data = Tuple{Float64,Float64,Int,Float64}[]
             nit = sim_step!(sim,fsi)
             push!(data,(sim_time(sim),sim.struc.u[1][fsi.tip],nit,norm(sim.forces)))
         end
-        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2))")
+        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.clock.Δt,digits=2))")
         # make the viz
         viz_step!(fig,sim,sim_time(sim)); shell[] = body_mesh(sim.body.body)
         GLMakie.recordframe!(io)

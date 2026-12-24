@@ -156,7 +156,7 @@ function spring_cylinder(k; D=8, Re=100, m_ratio=2, y0=0.1, nsteps=10, atol=1e-8
         yⁿ, yⁿ⁺¹ = sim.dˢ[1], sim.pnts[2,1]
         sim.body = setmap(sim.body; x₀=SA[2D, 2D+yⁿ⁺¹], V=SA[zero(yⁿ⁺¹), (yⁿ⁺¹-yⁿ)/δt])
         measure!(sim)
-        mom_step!(sim.flow, sim.pois; poisson_kwargs=(tol=ptol, itmx=200))
+        sim_step!(sim; remeasure=false, poisson_kwargs=(tol=ptol, itmx=200))
         sim.forces[:,1] .= -WaterLily.total_force(sim)   # the force on the body
     end
     for _ in 1:nsteps; sim_step!(sim, structure!, fluid!; atol); end

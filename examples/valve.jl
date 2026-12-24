@@ -224,7 +224,7 @@ function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=5e-3,ftol=0.0,rto
     fsi.x_n .= sim.pnts # where the step starts
     nit = CoupledSimulations.sim_step!(sim,(s,δt)->structure!(s,fsi,δt,hht),(s,δt)->fluid!(s,fsi,δt);
                                        atol,ftol,rtol,maxiter,reuse)
-    sim.flow.Δt[end] = min(sim.flow.Δt[end],Δt_max); return nit
+    sim.clock = typeof(sim.clock)(sim.clock.t, sim.clock.it, min(sim.clock.Δt,Δt_max), sim.clock.Δt⁰); return nit
 end
 
 # Pressure-driven, as Bornemann et al. (JFM 2026): the domain is periodic in x and a uniform body
@@ -343,7 +343,7 @@ end
 function Δp(sim,fsi)
     c,w = round(Int,fsi.cen)+1, round(Int,fsi.R/2)
     p̄(i) = sum(@view sim.flow.p[i,c-w:c+w,c-w:c+w])/(2w+1)^2
-    2(p̄(fsi.up)-p̄(fsi.dn)+fsi.G(WaterLily.time(sim.flow))*(fsi.dn-fsi.up))/sim.U^2
+    2(p̄(fsi.up)-p̄(fsi.dn)+fsi.G(WaterLily.time(sim))*(fsi.dn-fsi.up))/sim.U^2
 end
 
 # bulk velocity in the straight inlet, over U
@@ -419,7 +419,7 @@ function dump_state(why)
     @warn "dumping the state: $why"
     save_data(); save_vtk()
     jldsave("valve-L$L-fail.jld2"; why, hist=copy(hist), u=Array(sim.flow.u), p=Array(sim.flow.p),
-            t=sim_time(sim), Δt=copy(sim.flow.Δt))
+            t=sim_time(sim), Δt=sim.clock.Δt)
 end
 KE(sim) = (v = sim.struc.u[2]; dot(v,sim.struc.M*v)/2)
 umax(sim) = maximum(abs,sim.flow.u)/sim.U
@@ -427,14 +427,14 @@ function step!(sim,fsi)
     nit = sim_step!(sim,fsi;maxiter)
     d,v,a = sim.struc.u
     push!(data,(t=sim_time(sim), goa=goa(sim,fsi), nit=nit, fnorm=norm(sim.forces), dp=Δp(sim,fsi),
-                Ub=Ub(sim,fsi), Δt=Float64(sim.flow.Δt[end-1]), hht_max=fsi.diag[:hht_max],
+                Ub=Ub(sim,fsi), Δt=Float64(sim.clock.Δt⁰), hht_max=fsi.diag[:hht_max],
                 hht_fail=fsi.diag[:hht_fail], vmax=maximum(sqrt.(sum(abs2,v[fsi.node_dofs];dims=1)))/sim.U,
                 dmax=maximum(abs,d), KE=KE(sim), umax=umax(sim), gap=clearance(sim,fsi)))
     push!(hist,(t=sim_time(sim), nit, d=copy(d), v=copy(v), a=copy(a), f=copy(sim.forces)))
     length(hist) > n_hist && popfirst!(hist)
-    stalled[] = sim.flow.Δt[end] < Δt_min ? stalled[]+1 : 0
+    stalled[] = sim.clock.Δt < Δt_min ? stalled[]+1 : 0
     capped[] = nit ≥ maxiter ? capped[]+1 : 0
-    stalled[] ≥ n_stall && error("stalled: Δt=$(sim.flow.Δt[end]) < $Δt_min for $n_stall steps at t=$(sim_time(sim))")
+    stalled[] ≥ n_stall && error("stalled: Δt=$(sim.clock.Δt) < $Δt_min for $n_stall steps at t=$(sim_time(sim))")
     capped[] ≥ n_cap && error("$n_cap capped steps in a row at t=$(sim_time(sim))")
 end
 

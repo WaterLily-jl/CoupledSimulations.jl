@@ -194,14 +194,14 @@ end
 function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rtol=0.0,
                    maxiter=25,reuse=true,Δt_max=0.5)
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
-    δt = sim.flow.Δt[end]
+    δt = sim.clock.Δt
     nit = CoupledSimulations.sim_step!(sim,(s,δt)->structure!(s,fsi,δt,hht),(s,δt)->fluid!(s,fsi,δt);
                                        atol,ftol,rtol,maxiter,reuse)
-    sim.flow.Δt[end] = min(sim.flow.Δt[end],Δt_max)
+    sim.clock = typeof(sim.clock)(sim.clock.t, sim.clock.it, min(sim.clock.Δt,Δt_max), sim.clock.Δt⁰)
     (; W, X) = fsi.fall[]; Ẇ = fsi.Ẇ[]
     T = eltype(sim.flow.p)
     fsi.fall[] = (W=W+δt*Ẇ, Ẇ, X=X-δt*(W+δt*Ẇ/2))
-    sim.sim.flow = WaterLily.setproperties(sim.flow;uBC=falling(T(W+δt*Ẇ),T(Ẇ),T(WaterLily.time(sim.flow))))
+    sim.sim.flow = WaterLily.setproperties(sim.flow;uBC=falling(T(W+δt*Ẇ),T(Ẇ),T(WaterLily.time(sim))))
     return nit
 end
 
@@ -288,7 +288,7 @@ data = NTuple{7,Float64}[]
             (; W, Ẇ, X) = fsi.fall[]
             push!(data,(sim_time(sim),W,Ẇ,X,Cd(sim,fsi),rim(sim,fsi),nit))
         end
-        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), ",
+        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.clock.Δt,digits=2)), ",
                 "W=$(round(fsi.fall[].W,digits=3)), rim=$(round(rim(sim,fsi),digits=3)), refactors=$(fsi.refactor[])")
         viz_step!(fig,sim,sim_time(sim)); canopy[] = body_mesh(sim.body.body)
         GLMakie.recordframe!(io)

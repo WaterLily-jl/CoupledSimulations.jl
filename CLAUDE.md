@@ -121,9 +121,9 @@ Float32 round trip on every `revert!` put a noise floor under the coupling toler
 sizes both halves of the coupling vector when the body has no `body_pnts`.
 
 **Checkpointing for implicit sub-iterations** (`store!`/`revert!`): saves/restores flow state
-(`u`, `p`), structural state (`d`, `v`, `a`), the WaterLily `Δt` and Poisson-solver iteration
-history (popped on revert, found through `pois_n`, which walks into wrapping solvers such as
-`BiotSavartPoisson`), and body state.
+(`u`, `p`), structural state (`d`, `v`, `a`), the WaterLily clock (`sim.clock`, an immutable
+snapshot restored on revert), the Poisson-solver iteration history (popped on revert, found
+through `pois_n`, which walks into wrapping solvers such as `BiotSavartPoisson`), and body state.
 
 **Body hooks and extensions.** Everything that depends on a body type dispatches on it:
 `body_pnts` (sizes `sim.pnts`), `store_body`/`revert_body` (checkpoint), and

@@ -169,7 +169,7 @@ function sim_step!(sim::CoupledSimulation,fsi::NamedTuple;atol=1e-4,ftol=0.0,rto
     hht = Ref{Any}(nothing) # this step's tangent factorisation, built by its first sub-iteration
     nit = CoupledSimulations.sim_step!(sim,(s,δt)->structure!(s,fsi,δt,hht),(s,δt)->fluid!(s,fsi,δt);
                                        atol,ftol,rtol,maxiter,reuse)
-    sim.flow.Δt[end] = min(sim.flow.Δt[end],Δt_max) # the CFL limit is loose while the inflow is slow
+    sim.clock = typeof(sim.clock)(sim.clock.t, sim.clock.it, min(sim.clock.Δt,Δt_max), sim.clock.Δt⁰) # the CFL limit is loose while the inflow is slow
     return nit
 end
 
@@ -248,7 +248,7 @@ data = NTuple{4,Float64}[]
             nit = sim_step!(sim,fsi)
             push!(data,(sim_time(sim),tip(sim,fsi),Cd(sim,fsi),nit))
         end
-        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=2)), ",
+        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.clock.Δt,digits=2)), ",
                 "tip/thk=$(round(tip(sim,fsi),digits=3)), Cd=$(round(Cd(sim,fsi),digits=3)), refactors=$(fsi.refactor[])")
         viz_step!(fig,sim,sim_time(sim)); solid[] = body_mesh(sim.body.body)
         GLMakie.recordframe!(io)

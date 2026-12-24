@@ -110,7 +110,7 @@ any `AbstractSimulation` with a `flow`, `pois` and `body`, eg. a `BiotSimulation
 `WaterLily.Simulation` from the same inputs.
 """
 mutable struct CoupledSimulation{S<:AbstractSimulation,St,C<:AbstractCoupling,Mc<:AbstractMatrix,
-                                 Ac<:AbstractArray,U<:AbstractArray,P<:AbstractArray,F} <: AbstractSimulation
+                                 Ac<:AbstractArray,U<:AbstractArray,P<:AbstractArray,F,Ck} <: AbstractSimulation
     sim :: S
     struc :: St # any object exposing `.u = (d, v, a)`
     cpl :: C
@@ -121,7 +121,8 @@ mutable struct CoupledSimulation{S<:AbstractSimulation,St,C<:AbstractCoupling,Mc
     uˢ :: U
     pˢ :: P
     fˢ :: F # extra flow state from `store_flow`, eg. a volume fraction
-    nˢ :: NTuple{2,Int} # lengths of the Δt and Poisson histories
+    cˢ :: Ck # checkpointed clock (time, step count and step sizes)
+    nˢ :: Int # length of the Poisson history
     dˢ :: Ac
     vˢ :: Ac
     aˢ :: Ac
@@ -130,36 +131,31 @@ mutable struct CoupledSimulation{S<:AbstractSimulation,St,C<:AbstractCoupling,Mc
                                Nint=100, Tc=eltype(struc.u[1]))
         # storage arrays for iterations, mem is sorted
         uˢ, pˢ = zero(sim.flow.u), zero(sim.flow.p)
-        # Interface and checkpoint data carry the STRUCTURE's precision, not the flow's. They
-        # are written by the structural solver and round-tripped by `revert!` on every failed
-        # sub-iteration, so sizing them from `eltype(flow.p)` truncated a Float64 solve to
-        # Float32 each time round -- and an implicit loop cannot chase a tolerance below the
-        # noise that introduces. Pass `Tc` to follow the flow's precision instead.
+        # Interface and checkpoint data carry the STRUCTURE's precision
         force = zeros(Tc,(ndims(sim.flow.p),Nint))
         # storage for coupling variables, on the CPU
         Ns = size(struc.u[1]); Nn = size(body_pnts(sim.body))
-        # A body with no interface points of its own (`body_pnts` -> 0x0: a `MeshBody`'s nodes
-        # belong to the structural grid, not to the body) takes the same shape as the forces,
-        # so `Nint` sizes both halves of the coupling vector and the caller is spared
-        # rebuilding `cpl` by hand after construction.
+        # A body with no interface points takes the same shape as the forces
         Nn == (0,0) && (Nn = (ndims(sim.flow.p),Nint))
         dˢ, vˢ, aˢ = zeros(Tc,Ns) |> Array, zeros(Tc,Ns) |> Array, zeros(Tc,Ns) |> Array
         pnts = zeros(Tc,Nn) |> Array
         # the coupling constructors convert `relax` to the interface's eltype themselves
-        cpl = QuasiNewton ? IQNCoupling(pnts,force;relax,maxCol) :
-                            Relaxation(pnts,force;relax)
+        cpl = QuasiNewton ? IQNCoupling(pnts,force;relax,maxCol) : Relaxation(pnts,force;relax)
+        # initial checkpoint
         fˢ = store_flow(sim)
-        new{typeof(sim),typeof(struc),typeof(cpl),typeof(pnts),typeof(dˢ),typeof(uˢ),typeof(pˢ),typeof(fˢ)}(
-            sim,struc,cpl,force,pnts,uˢ,pˢ,fˢ,(0,0),dˢ,vˢ,aˢ,nothing)
+        new{typeof(sim),typeof(struc),typeof(cpl),typeof(pnts),typeof(dˢ),typeof(uˢ),typeof(pˢ),typeof(fˢ),typeof(sim.clock)}(
+            sim,struc,cpl,force,pnts,uˢ,pˢ,fˢ,sim.clock,0,dˢ,vˢ,aˢ,nothing)
     end
 end
 CoupledSimulation(args...; struc, QuasiNewton=true, mem=Array, relax=0.1f0, maxCol=10, Nint=100,
                   Tc=eltype(struc.u[1]), kwargs...) =
     CoupledSimulation(Simulation(args...; mem, kwargs...); struc, QuasiNewton, relax, maxCol, Nint, Tc)
+
 # overload properties, through the wrapped simulation's own, which may forward again
 import WaterLily: sim_step!, measure!, sim_info
 Base.getproperty(f::CoupledSimulation, s::Symbol) = s in fieldnames(typeof(f)) ? getfield(f, s) : getproperty(f.sim, s)
-Base.setproperty!(f::CoupledSimulation, s::Symbol, v) = s === :body ? (f.sim.body = v) : setfield!(f, s, v)
+Base.setproperty!(f::CoupledSimulation, s::Symbol, v) = s in (:body,:clock) ? setproperty!(f.sim, s, v) : setfield!(f, s, v)
+
 # a flow step is the wrapped simulation's, which need not be WaterLily's `mom_step!`
 sim_step!(sim::CoupledSimulation; kwargs...) = sim_step!(sim.sim; kwargs...)
 measure!(sim::CoupledSimulation, args...) = measure!(sim.sim, args...)
@@ -186,7 +182,8 @@ function store!(sim::CoupledSimulation)
     sim.uˢ .= sim.flow.u
     sim.pˢ .= sim.flow.p
     store_flow!(sim.fˢ, sim.sim)
-    sim.nˢ = (length(sim.flow.Δt), length(pois_n(sim.pois)))
+    sim.cˢ = sim.clock # immutable, so this is a snapshot
+    sim.nˢ = length(pois_n(sim.pois))
     sim.dˢ .= sim.struc.u[1]
     sim.vˢ .= sim.struc.u[2]
     sim.aˢ .= sim.struc.u[3]
@@ -205,10 +202,9 @@ function revert!(sim::CoupledSimulation)
     sim.flow.u .= sim.uˢ
     sim.flow.p .= sim.pˢ
     revert_flow!(sim.sim, sim.fˢ)
-    # drop the Δt and the solves the step logged, wherever this solver keeps its history: not
-    # every flow step logs two (`MPFMomStep!` logs none)
-    resize!(sim.flow.Δt, sim.nˢ[1])
-    resize!(pois_n(sim.pois), sim.nˢ[2])
+    # restore the time and drop the two last poisson steps
+    sim.clock = sim.cˢ
+    resize!(pois_n(sim.pois), sim.nˢ)
     sim.struc.u[1] .= sim.dˢ
     sim.struc.u[2] .= sim.vˢ
     sim.struc.u[3] .= sim.aˢ
@@ -264,9 +260,9 @@ function sim_step!(sim::CoupledSimulation, structure!, fluid!; atol=1e-3, ftol=0
     reuse || reset_window!(sim.cpl)
     # the structure's precision or the flow's, whichever is wider: a Float32 flow hands a
     # Float64 structure a Float64 δt, and a `Dual` flow (ForwardDiff) keeps its partials
-    Tδt = promote_type(eltype(sim.pnts), eltype(sim.flow.Δt))
+    Tδt = promote_type(eltype(sim.pnts), typeof(sim.clock.Δt))
     for iter in 1:maxiter
-        δt = Tδt(sim.flow.Δt[end])          # read HERE, see the note above
+        δt = Tδt(sim.clock.Δt)              # read HERE, see the note above
         structure!(sim, δt)
         fluid!(sim, δt)
         @cplog "$(sim_time(sim)), $δt, $iter"

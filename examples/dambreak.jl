@@ -295,7 +295,7 @@ data = NTuple{5,Float64}[]
             @error "stopped at t=$(round(sim_time(sim),digits=3))" exception=(e,catch_backtrace())
             break
         end
-        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.flow.Δt[end],digits=3)), ",
+        println("t=$(round(sim_time(sim),digits=2)), Δt=$(round(sim.clock.Δt,digits=3)), ",
                 "tip/δ=$(round(tip(sim,fsi),digits=3)), Fx=$(round(Fx(sim,fsi),digits=3)), ",
                 "ΔV/V0=$(round(dV(sim,fsi),sigdigits=2)), refactors=$(fsi.refactor[])")
         flush(stdout)
